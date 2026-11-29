@@ -455,7 +455,7 @@ private fun EditorStatusActionBar(
 }
 
 @Composable
-private fun PeqBandCard(
+internal fun PeqBandCard(
     index: Int,
     rowIndex: Int,
     rowCount: Int,
@@ -629,7 +629,7 @@ private fun PeqBandCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BandNumericEditDialog(
+internal fun BandNumericEditDialog(
     band: PeqBand,
     onDismiss: () -> Unit,
     onSave: (PeqBand) -> Unit
@@ -747,7 +747,7 @@ private fun BandNumericEditDialog(
     )
 }
 
-private fun formatFreq(hz: Double): String {
+internal fun formatFreq(hz: Double): String {
     return if (hz >= 100.0 || hz % 1.0 == 0.0) {
         String.format(Locale.US, "%.0f Hz", hz)
     } else {
@@ -756,7 +756,7 @@ private fun formatFreq(hz: Double): String {
 }
 
 @Composable
-private fun PreampSliderScaleRow(modifier: Modifier = Modifier) {
+internal fun PreampSliderScaleRow(modifier: Modifier = Modifier) {
     val labelStyle = MaterialTheme.typography.labelSmall.copy(
         fontSize = 10.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
@@ -805,7 +805,7 @@ private fun PreampSliderScaleRow(modifier: Modifier = Modifier) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PreampNumericEditDialog(
+internal fun PreampNumericEditDialog(
     title: String,
     initialDb: Double,
     onDismiss: () -> Unit,

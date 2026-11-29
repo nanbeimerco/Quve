@@ -336,8 +336,11 @@ private fun QuveQuickControlBar(
                     } else {
                         uiState.activeCommonPreset.displayName()
                     }
+                    val activeTrackRule = uiState.activeTrackEqRule
                     val titleLine = if (shootoutRound != null) {
                         stringResource(R.string.shootout_round_title, shootoutRound)
+                    } else if (activeTrackRule != null) {
+                        stringResource(R.string.track_eq_dock_prefix, activeTrackRule.criteria.title)
                     } else {
                         uiState.activeIndependentPreset?.let { indep ->
                             "$commonShownName + L/R: ${indep.name}"

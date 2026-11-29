@@ -11,8 +11,8 @@ android {
         applicationId = "com.superglobalpeq.app"
         minSdk = 33
         targetSdk = 37
-        versionCode = 15
-        versionName = "1.7.2"
+        versionCode = 17
+        versionName = "1.9.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

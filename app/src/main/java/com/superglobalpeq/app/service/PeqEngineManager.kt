@@ -19,6 +19,7 @@ import com.superglobalpeq.app.BuildConfig
 import com.superglobalpeq.app.R
 import com.superglobalpeq.app.data.PeqPreferencesRepository
 import com.superglobalpeq.app.data.QuveSettings
+import com.superglobalpeq.app.data.TrackEqRepository
 import com.superglobalpeq.app.dsp.DefaultPresets
 import com.superglobalpeq.app.dsp.EqualizerApoParser
 import com.superglobalpeq.app.dsp.FrequencyResponseCalculator
@@ -45,10 +46,25 @@ import com.superglobalpeq.app.model.IndependentPeqPreset
 import com.superglobalpeq.app.model.OutputDeviceSnapshot
 import com.superglobalpeq.app.model.PeqBand
 import com.superglobalpeq.app.model.PeqChannelTarget
+import com.superglobalpeq.app.model.PlayedTrackHistoryItem
+import com.superglobalpeq.app.model.PlayedTrackSnapshot
 import com.superglobalpeq.app.model.SwapPosition
+import com.superglobalpeq.app.model.TRACK_EQ_PREVIEW_POOL_KEY
+import com.superglobalpeq.app.model.TrackEqApplyMode
+import com.superglobalpeq.app.model.TrackEqPreviewState
+import com.superglobalpeq.app.model.TrackEqRule
+import com.superglobalpeq.app.model.TrackEqSettings
+import com.superglobalpeq.app.model.TrackEqSource
+import com.superglobalpeq.app.model.TrackEqSourceType
+import com.superglobalpeq.app.model.TrackLoudnessPoolResult
 import com.superglobalpeq.app.model.composeEffectivePreset
+import com.superglobalpeq.app.model.composeTrackRuleEffectiveCommonPreset
+import com.superglobalpeq.app.model.computeDeviceLoudnessPool
 import com.superglobalpeq.app.model.evaluateSavedPresetSelection
 import com.superglobalpeq.app.model.resolveDeviceRoutingOutcome
+import com.superglobalpeq.app.model.resolveMatchingTrackEqRule
+import com.superglobalpeq.app.model.resolveTrackRuleCommonPreset
+import com.superglobalpeq.app.model.resolveTrackSourceCommonPreset
 import com.superglobalpeq.app.tile.QuveTileRegistry
 import com.superglobalpeq.app.tile.QuveTileSync
 import kotlin.math.abs
@@ -126,7 +142,18 @@ data class AppUiState(
     val appRules: List<AppRuleItem> = emptyList(),
     val backgroundPersistenceEnabled: Boolean = false,
     val frequencyCurves: FrequencyResponseCurves? = null,
-    val statusBanner: String? = null
+    val statusBanner: String? = null,
+    val trackEqSettings: TrackEqSettings = TrackEqSettings(),
+    val notificationListenerGranted: Boolean = false,
+    val trackHistory: List<PlayedTrackHistoryItem> = emptyList(),
+    val currentPlayingTrack: PlayedTrackSnapshot? = null,
+    val trackEqRules: List<TrackEqRule> = emptyList(),
+    val activeTrackEqRule: TrackEqRule? = null,
+    val dismissedTrackEqRule: TrackEqRule? = null,
+    val trackEqDismissedTrackId: String? = null,
+    val loudnessPoolResult: TrackLoudnessPoolResult = TrackLoudnessPoolResult(),
+    val activeLoudnessTrimDb: Double = 0.0,
+    val liveTrackEqPreview: TrackEqPreviewState? = null
 ) {
     val activeCommonPreset: EqPreset
         get() = presets.firstOrNull { it.id == selectedPresetId }
@@ -194,7 +221,7 @@ internal fun shouldRestartLoopback(
 object PeqEngineManager {
     private const val TAG = "PeqEngineManager"
     private const val SHIZUKU_REQ_CODE = 2001
-    private const val USER_SERVICE_PROTOCOL_VERSION = 8
+    private const val USER_SERVICE_PROTOCOL_VERSION = 9
     private const val SHELL_PACKAGE = "com.android.shell"
     private const val DRAFT_INDEPENDENT_ID = "__draft_lr__"
 
@@ -212,6 +239,7 @@ object PeqEngineManager {
 
     private lateinit var appContext: Context
     private lateinit var repo: PeqPreferencesRepository
+    private lateinit var trackEqRepo: TrackEqRepository
     private lateinit var deviceMonitor: AudioOutputDeviceMonitor
 
     private val _uiState = MutableStateFlow(AppUiState())
@@ -357,9 +385,12 @@ object PeqEngineManager {
         appContext = context.applicationContext
         com.superglobalpeq.app.data.QuveSettings.initialize(appContext)
         repo = PeqPreferencesRepository(appContext)
+        trackEqRepo = TrackEqRepository(appContext)
         deviceMonitor = AudioOutputDeviceMonitor(appContext)
 
         val persisted = repo.load()
+        val persistedTrackEq = trackEqRepo.load()
+        val listenerGranted = TrackMediaListenerService.isNotificationListenerEnabled(appContext)
         val restoredMasterPower = persisted.backgroundPersistenceEnabled && persisted.masterPowerOn
         reconcileRemoteStatePending.set(restoredMasterPower)
         val commonPreset = persisted.presets.firstOrNull { it.id == persisted.selectedPresetId }
@@ -375,21 +406,27 @@ object PeqEngineManager {
         )
         val curves = FrequencyResponseCalculator.calculate(effectivePreset)
 
-        _uiState.value = AppUiState(
-            masterPowerOn = restoredMasterPower,
-            presets = persisted.presets,
-            selectedPresetId = commonPreset.id,
-            independentPresets = persisted.independentPresets,
-            selectedIndependentPresetId = indepPreset?.id,
-            channelSwap = persisted.channelSwap,
-            swapPosition = persisted.swapPosition,
-            deviceRules = persisted.deviceRules,
-            globalLowLatency = persisted.globalLowLatency,
-            appAudioModes = persisted.appAudioModes,
-            bypassedPackages = persisted.bypassedPackages,
-            appRules = resolveAppRuleItems(persisted.appAudioModes),
-            backgroundPersistenceEnabled = persisted.backgroundPersistenceEnabled,
-            frequencyCurves = curves
+        _uiState.value = recomputeTrackEqState(
+            AppUiState(
+                masterPowerOn = restoredMasterPower,
+                presets = persisted.presets,
+                selectedPresetId = commonPreset.id,
+                independentPresets = persisted.independentPresets,
+                selectedIndependentPresetId = indepPreset?.id,
+                channelSwap = persisted.channelSwap,
+                swapPosition = persisted.swapPosition,
+                deviceRules = persisted.deviceRules,
+                globalLowLatency = persisted.globalLowLatency,
+                appAudioModes = persisted.appAudioModes,
+                bypassedPackages = persisted.bypassedPackages,
+                appRules = resolveAppRuleItems(persisted.appAudioModes),
+                backgroundPersistenceEnabled = persisted.backgroundPersistenceEnabled,
+                frequencyCurves = curves,
+                trackEqSettings = persistedTrackEq.settings,
+                notificationListenerGranted = listenerGranted,
+                trackHistory = persistedTrackEq.history,
+                trackEqRules = persistedTrackEq.rules
+            )
         )
 
         val pkgFilter = IntentFilter().apply {
@@ -413,6 +450,121 @@ object PeqEngineManager {
         }
         ShootoutManager.initialize(appContext)
         QuveTileSync.start(appContext)
+        if (listenerGranted && persistedTrackEq.settings.enabled) {
+            TrackMediaListenerService.requestRefresh(appContext)
+        }
+    }
+
+    private fun updateStateWithTrackEq(transform: (AppUiState) -> AppUiState) {
+        _uiState.update { current ->
+            recomputeTrackEqState(transform(current))
+        }
+    }
+
+    private fun recomputeTrackEqState(state: AppUiState): AppUiState {
+        val track = state.currentPlayingTrack
+        val devKey = state.activeDevice?.deviceKey
+        val candidateRule = if (
+            state.trackEqSettings.enabled &&
+            !state.pausedByDeviceRule &&
+            track != null &&
+            track.packageName in state.trackEqSettings.allowedPackages
+        ) {
+            resolveMatchingTrackEqRule(track, devKey, state.trackEqRules)
+        } else {
+            null
+        }
+        val validMatched = candidateRule?.takeIf {
+            resolveTrackRuleCommonPreset(it, state.presets) != null
+        }
+        val isDismissed = validMatched != null && track?.historyId == state.trackEqDismissedTrackId
+        val validRule = if (isDismissed) null else validMatched
+        val dismissedRule = if (isDismissed) validMatched else null
+
+        val pool = computeDeviceLoudnessPool(
+            trackEqEnabled = state.trackEqSettings.enabled,
+            baseEffectivePreset = state.activePreset,
+            activeIndependentPreset = state.activeIndependentPreset,
+            channelSwap = state.channelSwap,
+            swapPosition = state.swapPosition,
+            deviceKey = devKey,
+            rules = state.trackEqRules,
+            presets = state.presets,
+            previewOverride = state.liveTrackEqPreview
+        )
+
+        val preview = state.liveTrackEqPreview
+        val activeTrim = when {
+            preview != null -> if (preview.loudnessMatchEnabled) {
+                pool.ruleTrimsDb[TRACK_EQ_PREVIEW_POOL_KEY] ?: 0.0
+            } else {
+                0.0
+            }
+            validRule != null -> if (validRule.loudnessMatchEnabled) {
+                pool.ruleTrimsDb[validRule.id] ?: 0.0
+            } else {
+                0.0
+            }
+            else -> pool.baseTrimDb
+        }
+
+        return state.copy(
+            activeTrackEqRule = validRule,
+            dismissedTrackEqRule = dismissedRule,
+            loudnessPoolResult = pool,
+            activeLoudnessTrimDb = activeTrim
+        )
+    }
+
+    private fun resolveEffectiveDspOutput(state: AppUiState): Pair<EqPreset, Double> {
+        val preview = state.liveTrackEqPreview
+        if (preview != null) {
+            val previewCommon = resolveTrackSourceCommonPreset(preview.source, state.presets)
+                ?: state.activeCommonPreset
+            val effectiveCommon = composeTrackRuleEffectiveCommonPreset(
+                applyMode = preview.applyMode,
+                baseCommonPreset = state.activeCommonPreset,
+                trackCommonPreset = previewCommon
+            )
+            val effective = composeEffectivePreset(
+                commonPreset = effectiveCommon,
+                independentPreset = state.activeIndependentPreset,
+                channelSwap = state.channelSwap,
+                swapPosition = state.swapPosition
+            )
+            val trim = if (preview.loudnessMatchEnabled) {
+                state.loudnessPoolResult.ruleTrimsDb[TRACK_EQ_PREVIEW_POOL_KEY] ?: 0.0
+            } else {
+                0.0
+            }
+            return effective to trim
+        }
+
+        val activeRule = state.activeTrackEqRule
+        if (activeRule != null && state.trackEqSettings.enabled && !state.pausedByDeviceRule) {
+            val ruleCommon = resolveTrackRuleCommonPreset(activeRule, state.presets)
+            if (ruleCommon != null) {
+                val effectiveCommon = composeTrackRuleEffectiveCommonPreset(
+                    applyMode = activeRule.applyMode,
+                    baseCommonPreset = state.activeCommonPreset,
+                    trackCommonPreset = ruleCommon
+                )
+                val effective = composeEffectivePreset(
+                    commonPreset = effectiveCommon,
+                    independentPreset = state.activeIndependentPreset,
+                    channelSwap = state.channelSwap,
+                    swapPosition = state.swapPosition
+                )
+                val trim = if (activeRule.loudnessMatchEnabled) {
+                    state.loudnessPoolResult.ruleTrimsDb[activeRule.id] ?: 0.0
+                } else {
+                    0.0
+                }
+                return effective to trim
+            }
+        }
+
+        return state.activePreset to state.loudnessPoolResult.baseTrimDb
     }
 
     private val packageChangeReceiver = object : BroadcastReceiver() {
@@ -719,7 +871,7 @@ object PeqEngineManager {
         val activeDev = devState.activeDevice
         val deviceSwitched = activeDev?.deviceKey != _uiState.value.activeDevice?.deviceKey
         if (deviceSwitched) ShootoutManager.onOutputDeviceChanged(activeDev?.deviceKey)
-        _uiState.update {
+        updateStateWithTrackEq {
             it.copy(
                 connectedDevices = devState.connectedDevices,
                 activeDevice = activeDev,
@@ -860,7 +1012,7 @@ object PeqEngineManager {
         }
 
         val curves = FrequencyResponseCalculator.calculate(outcome.effectivePreset)
-        _uiState.update {
+        updateStateWithTrackEq {
             it.copy(
                 selectedPresetId = outcome.selectedCommonPresetId,
                 selectedIndependentPresetId = outcome.selectedIndependentPresetId,
@@ -889,7 +1041,14 @@ object PeqEngineManager {
         }
         val deviceLabel = state.activeDevice?.displayName
             ?: localizedStr(R.string.default_output_label)
-        val commonName = displayPresetName(state.activeCommonPreset)
+        val activeRule = state.activeTrackEqRule
+        val commonName = if (activeRule != null) {
+            val ruleCommon = resolveTrackRuleCommonPreset(activeRule, state.presets)
+            val eqLabel = ruleCommon?.let { displayPresetName(it) } ?: displayPresetName(state.activeCommonPreset)
+            "♪ ${activeRule.criteria.title} ($eqLabel)"
+        } else {
+            displayPresetName(state.activeCommonPreset)
+        }
         val titlePreset = state.activeIndependentPreset?.let { indep ->
             "$commonName + L/R: ${indep.name}"
         } ?: commonName
@@ -1074,7 +1233,7 @@ object PeqEngineManager {
             repo.saveChannelSwap(outcome.channelSwap, state.swapPosition)
         }
         val curves = FrequencyResponseCalculator.calculate(outcome.effectivePreset)
-        _uiState.update {
+        updateStateWithTrackEq {
             it.copy(
                 selectedPresetId = outcome.selectedCommonPresetId,
                 selectedIndependentPresetId = outcome.selectedIndependentPresetId,
@@ -1135,12 +1294,13 @@ object PeqEngineManager {
             svc.updateAutoDevicePolicy(buildAutoDevicePolicyJson(state))
 
             if (shouldRunLoopback) {
-                val activePreset = state.activePreset
+                val (activePreset, loudnessTrimDb) = resolveEffectiveDspOutput(state)
                 val config = ActiveDspConfig(
                     bypass = false,
                     channelSwap = activePreset.channelSwap,
                     swapPosition = activePreset.swapPosition,
-                    preset = activePreset
+                    preset = activePreset,
+                    loudnessTrimDb = loudnessTrimDb
                 )
                 val runningNow = statusObj.optBoolean("running", false)
                 val remoteUid = statusObj.optInt("uid", -1)
@@ -1204,16 +1364,20 @@ object PeqEngineManager {
             if (!state.masterPowerOn) return@launch
             try {
                 if (!state.pausedByDeviceRule) {
-                    val preset = state.activePreset
+                    val (preset, loudnessTrimDb) = resolveEffectiveDspOutput(state)
                     val configJson = ActiveDspConfig(
                         bypass = false,
                         channelSwap = preset.channelSwap,
                         swapPosition = preset.swapPosition,
-                        preset = preset
+                        preset = preset,
+                        loudnessTrimDb = loudnessTrimDb
                     ).toJsonString()
                     svc.updateDspConfig(configJson)
                 }
-                if (state.backgroundPersistenceEnabled && !reconcileRemoteStatePending.get()) {
+                if (state.backgroundPersistenceEnabled &&
+                    !reconcileRemoteStatePending.get() &&
+                    state.liveTrackEqPreview == null
+                ) {
                     svc.updateAutoDevicePolicy(buildAutoDevicePolicyJson(state))
                 }
             } catch (t: Throwable) {
@@ -1466,13 +1630,23 @@ object PeqEngineManager {
             localizedStr(R.string.banner_preset_selected, shownName)
         }
 
-        _uiState.update {
+        val dismissedId = if (
+            state.activeTrackEqRule?.applyMode == TrackEqApplyMode.REPLACE &&
+            state.currentPlayingTrack != null
+        ) {
+            state.currentPlayingTrack.historyId
+        } else {
+            state.trackEqDismissedTrackId
+        }
+
+        updateStateWithTrackEq {
             it.copy(
                 selectedPresetId = commonPreset.id,
                 selectedIndependentPresetId = nextIndepId,
                 draftIndependentPreset = nextDraft,
                 channelSwap = nextChannelSwap,
                 frequencyCurves = curves,
+                trackEqDismissedTrackId = dismissedId,
                 statusBanner = banner
             )
         }
@@ -1508,7 +1682,7 @@ object PeqEngineManager {
             localizedStr(R.string.banner_lr_selected, indep.name)
         }
 
-        _uiState.update {
+        updateStateWithTrackEq {
             it.copy(
                 selectedIndependentPresetId = indep?.id,
                 draftIndependentPreset = null,
@@ -1534,7 +1708,7 @@ object PeqEngineManager {
             swapPosition = state.swapPosition
         )
         val curves = FrequencyResponseCalculator.calculate(effectivePreset)
-        _uiState.update {
+        updateStateWithTrackEq {
             it.copy(
                 presets = updatedList,
                 frequencyCurves = curves
@@ -1559,7 +1733,7 @@ object PeqEngineManager {
                 swapPosition = state.swapPosition
             )
             val curves = FrequencyResponseCalculator.calculate(effectivePreset)
-            _uiState.update {
+            updateStateWithTrackEq {
                 it.copy(
                     independentPresets = updatedList,
                     frequencyCurves = curves
@@ -1579,7 +1753,7 @@ object PeqEngineManager {
                 swapPosition = state.swapPosition
             )
             val curves = FrequencyResponseCalculator.calculate(effectivePreset)
-            _uiState.update {
+            updateStateWithTrackEq {
                 it.copy(
                     draftIndependentPreset = finalDraft,
                     frequencyCurves = curves
@@ -1665,7 +1839,7 @@ object PeqEngineManager {
             swapPosition = position
         )
         val curves = FrequencyResponseCalculator.calculate(effectivePreset)
-        _uiState.update {
+        updateStateWithTrackEq {
             it.copy(
                 channelSwap = enabled,
                 swapPosition = position,
@@ -1693,7 +1867,7 @@ object PeqEngineManager {
             swapPosition = state.swapPosition
         )
         val curves = FrequencyResponseCalculator.calculate(effectivePreset)
-        _uiState.update {
+        updateStateWithTrackEq {
             it.copy(
                 presets = updatedList,
                 frequencyCurves = curves,
@@ -1784,7 +1958,7 @@ object PeqEngineManager {
             channelSwap = state.channelSwap,
             swapPosition = state.swapPosition
         )
-        _uiState.update {
+        updateStateWithTrackEq {
             it.copy(
                 presets = updated,
                 selectedPresetId = newPreset.id,
@@ -1837,6 +2011,7 @@ object PeqEngineManager {
             _uiState.update { it.copy(statusBanner = localizedStr(R.string.banner_cannot_delete_last)) }
             return
         }
+        val deletedPreset = state.presets.firstOrNull { it.id == presetId }
         val remaining = state.presets.filterNot { it.id == presetId }
         val nextSelectedId = if (state.selectedPresetId == presetId) remaining.first().id else state.selectedPresetId
         val nextRules = state.deviceRules.map { rule ->
@@ -1852,9 +2027,34 @@ object PeqEngineManager {
                 rule
             }
         }
+        var trackRulesChanged = false
+        val nextTrackRules = if (deletedPreset != null) {
+            state.trackEqRules.map { tr ->
+                if (tr.source.type == TrackEqSourceType.PRESET_REF && tr.source.presetId == presetId) {
+                    trackRulesChanged = true
+                    tr.copy(
+                        source = TrackEqSource(
+                            type = TrackEqSourceType.INLINE_COMMON,
+                            presetId = null,
+                            commonPreampDb = deletedPreset.commonPreampDb,
+                            commonBands = deletedPreset.commonBands.map { it.copy() },
+                            basePresetName = deletedPreset.name
+                        ),
+                        updatedAtEpochMs = System.currentTimeMillis()
+                    )
+                } else {
+                    tr
+                }
+            }
+        } else {
+            state.trackEqRules
+        }
         repo.savePresets(remaining)
         repo.saveSelectedPresetId(nextSelectedId)
         repo.saveDeviceRules(nextRules)
+        if (trackRulesChanged) {
+            trackEqRepo.saveRules(nextTrackRules)
+        }
 
         val nextCommon = remaining.first { it.id == nextSelectedId }
         val effectivePreset = composeEffectivePreset(
@@ -1863,11 +2063,12 @@ object PeqEngineManager {
             channelSwap = state.channelSwap,
             swapPosition = state.swapPosition
         )
-        _uiState.update {
+        updateStateWithTrackEq {
             it.copy(
                 presets = remaining,
                 selectedPresetId = nextSelectedId,
                 deviceRules = nextRules,
+                trackEqRules = nextTrackRules,
                 frequencyCurves = FrequencyResponseCalculator.calculate(effectivePreset),
                 statusBanner = localizedStr(R.string.banner_deleted_preset)
             )
@@ -1893,7 +2094,7 @@ object PeqEngineManager {
             channelSwap = state.channelSwap,
             swapPosition = state.swapPosition
         )
-        _uiState.update {
+        updateStateWithTrackEq {
             it.copy(
                 independentPresets = updatedList,
                 frequencyCurves = FrequencyResponseCalculator.calculate(effectivePreset),
@@ -1915,7 +2116,7 @@ object PeqEngineManager {
             channelSwap = state.channelSwap,
             swapPosition = state.swapPosition
         )
-        _uiState.update {
+        updateStateWithTrackEq {
             it.copy(
                 draftIndependentPreset = null,
                 frequencyCurves = FrequencyResponseCalculator.calculate(effectivePreset),
@@ -1970,7 +2171,7 @@ object PeqEngineManager {
             channelSwap = nextChannelSwap,
             swapPosition = state.swapPosition
         )
-        _uiState.update {
+        updateStateWithTrackEq {
             it.copy(
                 independentPresets = updated,
                 selectedIndependentPresetId = newIndep.id,
@@ -2113,7 +2314,7 @@ object PeqEngineManager {
             channelSwap = state.channelSwap,
             swapPosition = state.swapPosition
         )
-        _uiState.update {
+        updateStateWithTrackEq {
             it.copy(
                 presets = nextPresets,
                 independentPresets = remainingIndep,
@@ -2240,7 +2441,7 @@ object PeqEngineManager {
             channelSwap = state.channelSwap,
             swapPosition = state.swapPosition
         )
-        _uiState.update {
+        updateStateWithTrackEq {
             it.copy(
                 presets = updatedPresets,
                 selectedPresetId = bundlePreset.id,
@@ -2301,5 +2502,296 @@ object PeqEngineManager {
 
     fun clearBanner() {
         _uiState.update { it.copy(statusBanner = null) }
+    }
+
+    // =========================================================================
+    // Track EQ (Per-Track Automatic EQ Switching & Shared Loudness Pool)
+    // =========================================================================
+
+    fun currentTrackEqAllowedPackages(): Set<String> = _uiState.value.trackEqSettings.allowedPackages
+
+    fun refreshNotificationListenerStatus() {
+        if (!initialized.get()) return
+        val granted = TrackMediaListenerService.isNotificationListenerEnabled(appContext)
+        val prev = _uiState.value.notificationListenerGranted
+        if (granted != prev) {
+            _uiState.update { it.copy(notificationListenerGranted = granted) }
+        }
+        if (granted && _uiState.value.trackEqSettings.enabled) {
+            TrackMediaListenerService.requestRefresh(appContext)
+        }
+    }
+
+    fun allowNotificationListenerViaShizuku(onResult: (Boolean) -> Unit) {
+        scope.launch(ipcDispatcher) {
+            val svc = remoteService
+            val granted = if (svc != null) {
+                runCatching { svc.allowNotificationListenerForClient() }.getOrElse { false }
+            } else {
+                false
+            }
+            withContext(Dispatchers.Main.immediate) {
+                if (granted) {
+                    refreshNotificationListenerStatus()
+                    _uiState.update {
+                        it.copy(statusBanner = localizedStr(R.string.banner_track_eq_listener_granted))
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(statusBanner = localizedStr(R.string.banner_track_eq_listener_grant_failed))
+                    }
+                }
+                onResult(granted)
+            }
+        }
+    }
+
+    fun setTrackEqEnabled(enabled: Boolean) {
+        val nextSettings = _uiState.value.trackEqSettings.copy(enabled = enabled)
+        trackEqRepo.saveSettings(nextSettings)
+        updateStateWithTrackEq {
+            it.copy(
+                trackEqSettings = nextSettings,
+                trackEqDismissedTrackId = if (!enabled) null else it.trackEqDismissedTrackId
+            )
+        }
+        if (enabled && TrackMediaListenerService.isNotificationListenerEnabled(appContext)) {
+            TrackMediaListenerService.requestRefresh(appContext)
+        }
+        updateForegroundRunningNotification()
+        pushLiveDspConfigOnly()
+    }
+
+    fun setTrackEqAllowedPackages(packages: Set<String>) {
+        val nextSettings = _uiState.value.trackEqSettings.copy(allowedPackages = packages)
+        trackEqRepo.saveSettings(nextSettings)
+        val currentTrack = _uiState.value.currentPlayingTrack
+        val clearedCurrent = if (currentTrack != null && currentTrack.packageName !in packages) null else currentTrack
+        updateStateWithTrackEq {
+            it.copy(
+                trackEqSettings = nextSettings,
+                currentPlayingTrack = clearedCurrent
+            )
+        }
+        if (TrackMediaListenerService.isNotificationListenerEnabled(appContext)) {
+            TrackMediaListenerService.requestRefresh(appContext)
+        }
+        updateForegroundRunningNotification()
+        pushLiveDspConfigOnly()
+    }
+
+    fun onObservedMediaTrackChanged(snapshot: PlayedTrackSnapshot?) {
+        if (!initialized.get()) return
+        val state = _uiState.value
+        if (snapshot != null && snapshot.packageName !in state.trackEqSettings.allowedPackages) {
+            return
+        }
+        val prevTrackId = state.currentPlayingTrack?.historyId
+        val newTrackId = snapshot?.historyId
+        val nextDismissed = if (newTrackId != prevTrackId) null else state.trackEqDismissedTrackId
+
+        var nextHistory = state.trackHistory
+        if (snapshot != null && snapshot.title.isNotBlank() && snapshot.isPlaying) {
+            val newItem = PlayedTrackHistoryItem.fromSnapshot(snapshot)
+            val filtered = state.trackHistory.filterNot { it.id == newItem.id }
+            nextHistory = (listOf(newItem) + filtered).take(state.trackEqSettings.maxHistorySize)
+            if (nextHistory != state.trackHistory) {
+                trackEqRepo.saveHistory(nextHistory)
+            }
+        }
+
+        val prevRuleId = state.activeTrackEqRule?.id
+        updateStateWithTrackEq {
+            it.copy(
+                currentPlayingTrack = snapshot,
+                trackHistory = nextHistory,
+                trackEqDismissedTrackId = nextDismissed
+            )
+        }
+        val afterRuleId = _uiState.value.activeTrackEqRule?.id
+        if (prevRuleId != afterRuleId || newTrackId != prevTrackId) {
+            updateForegroundRunningNotification()
+            pushLiveDspConfigOnly()
+        }
+    }
+
+    fun clearTrackHistory() {
+        trackEqRepo.saveHistory(emptyList())
+        _uiState.update { it.copy(trackHistory = emptyList()) }
+    }
+
+    fun upsertTrackEqRule(rule: TrackEqRule) {
+        val state = _uiState.value
+        val existingIdx = state.trackEqRules.indexOfFirst { it.id == rule.id }
+        val stamped = rule.copy(updatedAtEpochMs = System.currentTimeMillis())
+        val updated = if (existingIdx >= 0) {
+            state.trackEqRules.toMutableList().apply { set(existingIdx, stamped) }
+        } else {
+            listOf(stamped) + state.trackEqRules
+        }
+        trackEqRepo.saveRules(updated)
+        updateStateWithTrackEq {
+            it.copy(
+                trackEqRules = updated,
+                trackEqDismissedTrackId = null,
+                liveTrackEqPreview = null,
+                statusBanner = localizedStr(R.string.banner_track_eq_rule_saved, stamped.criteria.title)
+            )
+        }
+        updateForegroundRunningNotification()
+        pushLiveDspConfigOnly()
+    }
+
+    fun deleteTrackEqRule(ruleId: String) {
+        val updated = _uiState.value.trackEqRules.filterNot { it.id == ruleId }
+        trackEqRepo.saveRules(updated)
+        updateStateWithTrackEq {
+            it.copy(
+                trackEqRules = updated,
+                statusBanner = localizedStr(R.string.banner_track_eq_rule_deleted)
+            )
+        }
+        updateForegroundRunningNotification()
+        pushLiveDspConfigOnly()
+    }
+
+    fun toggleTrackEqRuleEnabled(ruleId: String, enabled: Boolean) {
+        val updated = _uiState.value.trackEqRules.map {
+            if (it.id == ruleId) it.copy(enabled = enabled, updatedAtEpochMs = System.currentTimeMillis()) else it
+        }
+        trackEqRepo.saveRules(updated)
+        updateStateWithTrackEq { it.copy(trackEqRules = updated) }
+        updateForegroundRunningNotification()
+        pushLiveDspConfigOnly()
+    }
+
+    fun toggleTrackEqRuleLoudnessMatch(ruleId: String, enabled: Boolean) {
+        val updated = _uiState.value.trackEqRules.map {
+            if (it.id == ruleId) it.copy(loudnessMatchEnabled = enabled, updatedAtEpochMs = System.currentTimeMillis()) else it
+        }
+        trackEqRepo.saveRules(updated)
+        updateStateWithTrackEq { it.copy(trackEqRules = updated) }
+        pushLiveDspConfigOnly()
+    }
+
+    fun duplicateTrackEqRuleToDevice(
+        ruleId: String,
+        targetDeviceKey: String,
+        targetDeviceDisplayName: String
+    ) {
+        val src = _uiState.value.trackEqRules.firstOrNull { it.id == ruleId } ?: return
+        val copy = src.copy(
+            id = UUID.randomUUID().toString(),
+            deviceKey = targetDeviceKey,
+            deviceDisplayName = targetDeviceDisplayName,
+            updatedAtEpochMs = System.currentTimeMillis()
+        )
+        val updated = listOf(copy) + _uiState.value.trackEqRules
+        trackEqRepo.saveRules(updated)
+        updateStateWithTrackEq {
+            it.copy(
+                trackEqRules = updated,
+                statusBanner = localizedStr(R.string.banner_track_eq_rule_copied, targetDeviceDisplayName)
+            )
+        }
+        pushLiveDspConfigOnly()
+    }
+
+    fun dismissActiveTrackEqForCurrentTrack() {
+        val trackId = _uiState.value.currentPlayingTrack?.historyId ?: return
+        updateStateWithTrackEq {
+            it.copy(trackEqDismissedTrackId = trackId)
+        }
+        updateForegroundRunningNotification()
+        pushLiveDspConfigOnly()
+    }
+
+    fun reapplyTrackEqForCurrentTrack() {
+        updateStateWithTrackEq {
+            it.copy(trackEqDismissedTrackId = null)
+        }
+        updateForegroundRunningNotification()
+        pushLiveDspConfigOnly()
+    }
+
+    fun setLiveTrackEqPreview(preview: TrackEqPreviewState?) {
+        updateStateWithTrackEq { it.copy(liveTrackEqPreview = preview) }
+        pushLiveDspConfigOnly()
+    }
+
+    fun saveCommonInlineAsNewPreset(
+        presetName: String,
+        commonPreampDb: Double,
+        commonBands: List<PeqBand>
+    ): EqPreset {
+        val trimmed = presetName.trim().ifEmpty { localizedStr(R.string.preset_custom_fallback) }
+        val newPreset = EqPreset(
+            id = UUID.randomUUID().toString(),
+            name = trimmed,
+            commonPreampDb = clampPreampDb(commonPreampDb),
+            commonBands = commonBands.map { it.copy() },
+            updatedAtEpochMs = System.currentTimeMillis()
+        ).withCapturedBaseline()
+        val updated = _uiState.value.presets + newPreset
+        repo.savePresets(updated)
+        updateStateWithTrackEq {
+            it.copy(
+                presets = updated,
+                statusBanner = localizedStr(R.string.banner_saved_new_preset, trimmed)
+            )
+        }
+        scheduleAutoDevicePolicySync()
+        return newPreset
+    }
+
+    /**
+     * Imports an Equalizer APO preset into the Presets tab (preserving any L/R sections as a linked
+     * [IndependentPeqPreset]) without modifying the currently selected base or L/R preset, and
+     * returns the imported [EqPreset] so Track EQ can bind its Common EQ portion.
+     */
+    fun importApoForTrackEq(apoText: String, presetName: String): EqPreset? {
+        val state = _uiState.value
+        val parsed = EqualizerApoParser.parse(apoText, presetName).preset
+        val hasCommon = parsed.commonBands.isNotEmpty() || abs(parsed.commonPreampDb) > 1e-4
+        val hasLr = parsed.leftBands.isNotEmpty() || parsed.rightBands.isNotEmpty() ||
+            abs(parsed.leftPreampDb) > 1e-4 || abs(parsed.rightPreampDb) > 1e-4
+
+        if (!hasCommon) {
+            _uiState.update { it.copy(statusBanner = localizedStr(R.string.banner_track_eq_no_common_in_apo)) }
+            return null
+        }
+
+        val trimmedName = presetName.trim().ifEmpty { localizedStr(R.string.default_apo_import_name) }
+        var nextIndepList = state.independentPresets
+        var linkedIndep: IndependentPeqPreset? = null
+        if (hasLr) {
+            val extracted = IndependentPeqPreset(
+                name = trimmedName,
+                leftPreampDb = parsed.leftPreampDb,
+                leftBands = parsed.leftBands,
+                rightPreampDb = parsed.rightPreampDb,
+                rightBands = parsed.rightBands
+            ).withCapturedBaseline()
+            nextIndepList = nextIndepList + extracted
+            repo.saveIndependentPresets(nextIndepList)
+            linkedIndep = extracted
+        }
+
+        val savedPreset = parsed.copy(
+            name = trimmedName,
+            linkedIndependentPresetId = linkedIndep?.id
+        ).withCapturedBaseline()
+        val updatedPresets = state.presets + savedPreset
+        repo.savePresets(updatedPresets)
+
+        updateStateWithTrackEq {
+            it.copy(
+                presets = updatedPresets,
+                independentPresets = nextIndepList,
+                statusBanner = localizedStr(R.string.banner_track_eq_apo_saved, savedPreset.name)
+            )
+        }
+        scheduleAutoDevicePolicySync()
+        return savedPreset
     }
 }

@@ -208,6 +208,7 @@ fun FrequencyResponseGraphCard(
     channelSwap: Boolean,
     onAutoPreampClick: () -> Unit,
     onSelectTarget: ((PeqChannelTarget) -> Unit)? = null,
+    suppressPeakWarning: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(true) }
@@ -233,7 +234,7 @@ fun FrequencyResponseGraphCard(
     val colorCommonRef = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.80f)
 
     val peakTotal = curves?.let { max(it.peakLeftDb, it.peakRightDb) } ?: 0.0
-    val headroomOk = peakTotal <= 0.15
+    val headroomOk = suppressPeakWarning || peakTotal <= 0.15
     val totalEnabledBands = preset.commonBands.count { it.enabled } +
         preset.leftBands.count { it.enabled } +
         preset.rightBands.count { it.enabled }

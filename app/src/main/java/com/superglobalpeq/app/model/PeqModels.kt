@@ -2,6 +2,7 @@ package com.superglobalpeq.app.model
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.round
@@ -493,13 +494,15 @@ data class ActiveDspConfig(
     val bypass: Boolean = false,
     val channelSwap: Boolean = false,
     val swapPosition: SwapPosition = SwapPosition.BEFORE_INDEPENDENT_EQ,
-    val preset: EqPreset
+    val preset: EqPreset,
+    val loudnessTrimDb: Double = 0.0
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("bypass", bypass)
         put("channelSwap", channelSwap)
         put("swapPosition", swapPosition.name)
         put("preset", preset.toJson())
+        put("loudnessTrimDb", loudnessTrimDb)
     }
 
     fun toJsonString(): String = toJson().toString()
@@ -515,7 +518,8 @@ data class ActiveDspConfig(
                 bypass = obj.optBoolean("bypass", false),
                 channelSwap = obj.optBoolean("channelSwap", false),
                 swapPosition = swapPos,
-                preset = EqPreset.fromJson(presetObj)
+                preset = EqPreset.fromJson(presetObj),
+                loudnessTrimDb = obj.optDouble("loudnessTrimDb", 0.0)
             )
         }
     }
@@ -733,6 +737,42 @@ data class DeviceRuleEvaluationOutcome(
 )
 
 /**
+ * Finds the matching [DeviceRoutingRule] for [deviceKey], falling back between
+ * `usb:<vid>:<pid>:<name>` and `usb:name:<name>` representations across processes.
+ */
+internal fun findMatchingDeviceRule(
+    deviceKey: String?,
+    deviceRules: List<DeviceRoutingRule>
+): DeviceRoutingRule? {
+    if (deviceKey.isNullOrBlank()) return null
+    deviceRules.firstOrNull { it.deviceKey == deviceKey }?.let { return it }
+
+    if (deviceKey.startsWith("usb:name:")) {
+        val namePart = deviceKey.removePrefix("usb:name:").trim().lowercase(Locale.US)
+        if (namePart.isNotEmpty()) {
+            return deviceRules.firstOrNull { rule ->
+                rule.category == DeviceCategory.USB_DAC && (
+                    rule.deviceKey.lowercase(Locale.US).endsWith(":$namePart") ||
+                        rule.displayName.trim().lowercase(Locale.US) == namePart
+                    )
+            }
+        }
+    } else if (deviceKey.startsWith("usb:")) {
+        val segments = deviceKey.split(':')
+        if (segments.size >= 4) {
+            val namePart = segments.drop(3).joinToString(":").trim().lowercase(Locale.US)
+            if (namePart.isNotEmpty()) {
+                return deviceRules.firstOrNull { rule ->
+                    rule.category == DeviceCategory.USB_DAC &&
+                        rule.deviceKey.lowercase(Locale.US) == "usb:name:$namePart"
+                }
+            }
+        }
+    }
+    return null
+}
+
+/**
  * Resolves the effective preset, L/R preset, channel swap, and EQ-OFF pause state for [deviceKey].
  * Shared between the app-side manager and the UID 2000 UserService autonomous monitor.
  */
@@ -747,7 +787,7 @@ fun resolveDeviceRoutingOutcome(
     currentChannelSwap: Boolean,
     swapPosition: SwapPosition
 ): DeviceRuleEvaluationOutcome {
-    val rule = deviceKey?.let { key -> deviceRules.firstOrNull { it.deviceKey == key } }
+    val rule = findMatchingDeviceRule(deviceKey, deviceRules)
     var nextCommonId = currentCommonPresetId
     var nextIndepId = currentIndependentPresetId
     var nextDraftIndep = draftIndependentPreset

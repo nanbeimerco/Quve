@@ -640,4 +640,38 @@ object LucideIcons {
             }
         }
     }
+
+    val Music: ImageVector by lazy {
+        lucideIcon("Music") { s, w ->
+            strokePath(s, w) {
+                moveTo(9f, 18f)
+                verticalLineTo(5f)
+                lineTo(21f, 3f)
+                verticalLineTo(16f)
+                // Circle (6, 18, r=3)
+                moveTo(9f, 18f)
+                arcTo(3f, 3f, 0f, true, true, 3f, 18f)
+                arcTo(3f, 3f, 0f, true, true, 9f, 18f)
+                close()
+                // Circle (18, 16, r=3)
+                moveTo(21f, 16f)
+                arcTo(3f, 3f, 0f, true, true, 15f, 16f)
+                arcTo(3f, 3f, 0f, true, true, 21f, 16f)
+                close()
+            }
+        }
+    }
+
+    val History: ImageVector by lazy {
+        lucideIcon("History") { s, w ->
+            strokePath(s, w) {
+                moveTo(3f, 12f)
+                arcTo(9f, 9f, 0f, true, false, 12f, 3f)
+                arcTo(9.75f, 9.75f, 0f, false, false, 5.26f, 5.74f)
+                lineTo(3f, 8f)
+                moveTo(3f, 3f); verticalLineTo(8f); horizontalLineTo(8f)
+                moveTo(12f, 7f); verticalLineTo(12f); lineTo(16f, 14f)
+            }
+        }
+    }
 }

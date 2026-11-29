@@ -12,5 +12,6 @@ interface IAudioLoopbackService {
     void selectShootoutSide(int side) = 8;
     void stopShootout() = 9;
     boolean allowOverlayForClient() = 10;
+    boolean allowNotificationListenerForClient() = 11;
     void destroy() = 16777114;
 }

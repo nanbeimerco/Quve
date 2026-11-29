@@ -1024,6 +1024,28 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
         }
     }
 
+    override fun allowNotificationListenerForClient(): Boolean {
+        if (savedClientAppUid > 0 && Binder.getCallingUid() != savedClientAppUid) return false
+        val component = "${BuildConfig.APPLICATION_ID}/com.superglobalpeq.app.service.TrackMediaListenerService"
+        return try {
+            val process = ProcessBuilder(
+                "cmd",
+                "notification",
+                "allow_listener",
+                component
+            ).redirectErrorStream(true).start()
+            if (!process.waitFor(3, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                false
+            } else {
+                process.exitValue() == 0
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Unable to allow notification listener via shell", t)
+            false
+        }
+    }
+
     override fun updateAutoDevicePolicy(policyJson: String) {
         val policy = try {
             AutonomousDevicePolicy.fromJsonString(policyJson)
@@ -1056,12 +1078,29 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
             autonomousCurrentDraftIndep = policy.draftIndependentPreset
             autonomousCurrentSwap = policy.channelSwap
             autonomousPausedByRule = policy.pausedByDeviceRule
-            autonomousLastDeviceKey = policy.activeDeviceKey
             autonomousSwitchCount = 0
 
             ensureAutonomousDeviceMonitorRegistered()
-            scheduleAutonomousDeviceEvaluation(includeFollowUps = false)
+            deviceMonitorHandler?.apply {
+                removeCallbacks(delayedDeviceEvalRunnable)
+                removeCallbacks(lateDeviceEvalRunnable)
+            }
+            // Baseline using UID 2000's own device key so USB key representation differences
+            // between the app process and shell never trigger false device-switch overwrites.
+            autonomousLastDeviceKey = queryAutonomousActiveDeviceKey() ?: policy.activeDeviceKey
         }
+    }
+
+    private fun queryAutonomousActiveDeviceKey(): String? {
+        val ctx = ensureShellContext()
+        val am = audioManager ?: ctx.getSystemService(AudioManager::class.java) ?: return null
+        audioManager = am
+        return queryOutputDevicesState(
+            audioManager = am,
+            usbManager = usbManager
+        ) { _, product, _, category ->
+            product.ifBlank { category.name }
+        }.activeDevice?.deviceKey
     }
 
     private val lateDeviceEvalRunnable = Runnable {
@@ -1136,14 +1175,7 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
         synchronized(stateLock) {
             val policy = autonomousPolicy
             if (policy == null || !policy.enabled || destroying.get()) return
-            val am = audioManager ?: return
-            val activeSnapshot = queryOutputDevicesState(
-                audioManager = am,
-                usbManager = usbManager
-            ) { _, product, _, category ->
-                product.ifBlank { category.name }
-            }.activeDevice ?: return
-            val currentKey = activeSnapshot.deviceKey
+            val currentKey = queryAutonomousActiveDeviceKey() ?: return
             if (currentKey == autonomousLastDeviceKey) return
             stopShootoutEngine()
 

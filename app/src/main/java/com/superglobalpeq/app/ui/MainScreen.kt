@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,10 +43,12 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -54,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -73,12 +77,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.superglobalpeq.app.data.QuveSettings
 import com.superglobalpeq.app.model.BundleSelectionOutcome
 import com.superglobalpeq.app.model.DeviceCategory
 import com.superglobalpeq.app.model.EqPreset
 import com.superglobalpeq.app.model.IndependentPeqPreset
 import com.superglobalpeq.app.model.PeqChannelTarget
+import com.superglobalpeq.app.model.TrackEqApplyMode
+import com.superglobalpeq.app.model.TrackEqRule
+import com.superglobalpeq.app.model.resolveTrackRuleCommonPreset
 import com.superglobalpeq.app.service.AppUiState
 import com.superglobalpeq.app.service.PeqEngineManager
 import com.superglobalpeq.app.service.ShizukuStatus
@@ -87,6 +97,7 @@ import com.superglobalpeq.app.ui.components.AppRoutingPickerSheet
 import com.superglobalpeq.app.ui.components.AppearanceSettingsSheet
 import com.superglobalpeq.app.ui.components.BottomFadeScrim
 import com.superglobalpeq.app.ui.components.BundlePresetConflictDialog
+import com.superglobalpeq.app.ui.components.ExpressiveSegmentBar
 import com.superglobalpeq.app.ui.components.FloatingBarsTapGuard
 import com.superglobalpeq.app.ui.components.FrequencyResponseGraphCard
 import com.superglobalpeq.app.ui.components.GlassAlertDialog
@@ -109,6 +120,9 @@ import com.superglobalpeq.app.ui.components.QuveScrollableHeader
 import com.superglobalpeq.app.ui.components.QuveTab
 import com.superglobalpeq.app.ui.components.RoutingTab
 import com.superglobalpeq.app.ui.components.TopFadeScrim
+import com.superglobalpeq.app.ui.components.TrackEqEditorSheet
+import com.superglobalpeq.app.ui.components.TrackEqEditorTarget
+import com.superglobalpeq.app.ui.components.TrackEqSection
 import com.superglobalpeq.app.ui.components.backdrop.backdrops.layerBackdrop
 import com.superglobalpeq.app.ui.components.backdrop.backdrops.rememberLayerBackdrop
 import com.superglobalpeq.app.ui.components.floatingBarInsets
@@ -136,11 +150,24 @@ fun MainScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     var currentTab by rememberSaveable { mutableStateOf(QuveTab.PEQ) }
+    var presetsSubTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var pasteDialog by remember { mutableStateOf<PasteDialogState?>(null) }
     var pendingImportConflict by remember { mutableStateOf<Pair<EqPreset, IndependentPeqPreset>?>(null) }
     var showAppearanceSheet by rememberSaveable { mutableStateOf(false) }
     var showBypassPickerSheet by rememberSaveable { mutableStateOf(false) }
+    var trackEqEditorTarget by remember { mutableStateOf<TrackEqEditorTarget?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                PeqEngineManager.refreshNotificationListenerStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     fun handleApoImportResult(result: PeqEngineManager.ApoImportResult) {
         val importedPreset = result.importedPreset ?: return
@@ -300,6 +327,58 @@ fun MainScreen(
                                     onRefreshShizuku = { PeqEngineManager.refreshShizukuStatus() }
                                 )
 
+                                uiState.activeTrackEqRule?.let { activeTrackRule ->
+                                    ActiveTrackEqBannerCard(
+                                        rule = activeTrackRule,
+                                        presets = uiState.presets,
+                                        loudnessTrimDb = uiState.activeLoudnessTrimDb,
+                                        onTune = {
+                                            trackEqEditorTarget = TrackEqEditorTarget.ForRule(activeTrackRule)
+                                        },
+                                        onDismiss = {
+                                            PeqEngineManager.dismissActiveTrackEqForCurrentTrack()
+                                        }
+                                    )
+                                } ?: uiState.dismissedTrackEqRule?.let { dismissedRule ->
+                                    DismissedTrackEqBannerCard(
+                                        rule = dismissedRule,
+                                        activePresetName = uiState.activeCommonPreset.displayName(),
+                                        onReapply = { PeqEngineManager.reapplyTrackEqForCurrentTrack() },
+                                        onEdit = {
+                                            trackEqEditorTarget = TrackEqEditorTarget.ForRule(dismissedRule)
+                                        }
+                                    )
+                                } ?: run {
+                                    if (uiState.trackEqSettings.enabled &&
+                                        uiState.loudnessPoolResult.baseTrimDb < -0.05 &&
+                                        uiState.loudnessPoolResult.limitingLabel != null
+                                    ) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .clickable {
+                                                    presetsSubTabIndex = 1
+                                                    currentTab = QuveTab.PRESETS
+                                                }
+                                        ) {
+                                            Text(
+                                                text = stringResource(
+                                                    R.string.track_eq_pool_peq_badge,
+                                                    uiState.loudnessPoolResult.baseTrimDb,
+                                                    uiState.loudnessPoolResult.limitingLabel.orEmpty()
+                                                ),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
                                 FrequencyResponseGraphCard(
                                     preset = uiState.activePreset,
                                     curves = uiState.frequencyCurves,
@@ -351,55 +430,110 @@ fun MainScreen(
                                 )
                             }
 
-                            QuveTab.PRESETS -> PresetsTab(
-                                presets = uiState.presets,
-                                selectedPresetId = uiState.selectedPresetId,
-                                activeCommonPreset = uiState.activeCommonPreset,
-                                independentPresets = uiState.independentPresets,
-                                selectedIndependentPresetId = uiState.selectedIndependentPresetId,
-                                draftIndependentPreset = uiState.draftIndependentPreset,
-                                onSelectSavedPreset = { id, applyLrToo ->
-                                    PeqEngineManager.selectSavedPreset(id, applyLrToo)
-                                },
-                                onRevertCommonPreset = { PeqEngineManager.revertPresetToBaseline(it) },
-                                onSaveCommonAsNew = { newName, sourceId, revertSource, includeLr ->
-                                    PeqEngineManager.saveAsNewPreset(
-                                        newName = newName,
-                                        sourcePresetId = sourceId,
-                                        revertSourceToBaseline = revertSource,
-                                        includeActiveIndependent = includeLr
+                            QuveTab.PRESETS -> {
+                                ExpressiveSegmentBar(
+                                    labels = listOf(
+                                        stringResource(R.string.presets_segment_presets),
+                                        stringResource(R.string.presets_segment_track_eq)
+                                    ),
+                                    selectedIndex = presetsSubTabIndex,
+                                    onSelect = { presetsSubTabIndex = it },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                if (presetsSubTabIndex == 0) {
+                                    PresetsTab(
+                                        presets = uiState.presets,
+                                        selectedPresetId = uiState.selectedPresetId,
+                                        activeCommonPreset = uiState.activeCommonPreset,
+                                        independentPresets = uiState.independentPresets,
+                                        selectedIndependentPresetId = uiState.selectedIndependentPresetId,
+                                        draftIndependentPreset = uiState.draftIndependentPreset,
+                                        onSelectSavedPreset = { id, applyLrToo ->
+                                            PeqEngineManager.selectSavedPreset(id, applyLrToo)
+                                        },
+                                        onRevertCommonPreset = { PeqEngineManager.revertPresetToBaseline(it) },
+                                        onSaveCommonAsNew = { newName, sourceId, revertSource, includeLr ->
+                                            PeqEngineManager.saveAsNewPreset(
+                                                newName = newName,
+                                                sourcePresetId = sourceId,
+                                                revertSourceToBaseline = revertSource,
+                                                includeActiveIndependent = includeLr
+                                            )
+                                        },
+                                        onRenamePreset = { id, name -> PeqEngineManager.renamePreset(id, name) },
+                                        onDuplicatePreset = { PeqEngineManager.duplicatePreset(it) },
+                                        onDeletePreset = { PeqEngineManager.deletePreset(it) },
+                                        onSelectIndependentPreset = { PeqEngineManager.selectIndependentPreset(it) },
+                                        onRevertIndependentPreset = { PeqEngineManager.revertIndependentPresetToBaseline(it) },
+                                        onSaveIndependentAsNew = { newName, sourceId, revertSource, channelSwap ->
+                                            PeqEngineManager.saveAsNewIndependentPreset(
+                                                newName = newName,
+                                                sourceIndependentId = sourceId,
+                                                revertSourceToBaseline = revertSource,
+                                                channelSwap = channelSwap
+                                            )
+                                        },
+                                        onDiscardDraftIndependent = { PeqEngineManager.discardDraftIndependent() },
+                                        onSetIndependentChannelSwap = { id, enabled ->
+                                            PeqEngineManager.setIndependentPresetChannelSwap(id, enabled)
+                                        },
+                                        onRenameIndependentPreset = { id, name -> PeqEngineManager.renameIndependentPreset(id, name) },
+                                        onDuplicateIndependentPreset = { PeqEngineManager.duplicateIndependentPreset(it) },
+                                        onDeleteIndependentPreset = { PeqEngineManager.deleteIndependentPreset(it) },
+                                        onImportApoFile = { openDocLauncher.launch(arrayOf("text/plain", "*/*")) },
+                                        onOpenPasteApoModal = { pasteDialog = PasteDialogState(null) },
+                                        onExportApoFile = {
+                                            val safeName = uiState.activeCommonPreset.name
+                                                .replace(Regex("""[^\w\- ]+"""), "_")
+                                                .trim()
+                                                .ifEmpty { "preset" }
+                                            createDocLauncher.launch("$safeName.txt")
+                                        }
                                     )
-                                },
-                                onRenamePreset = { id, name -> PeqEngineManager.renamePreset(id, name) },
-                                onDuplicatePreset = { PeqEngineManager.duplicatePreset(it) },
-                                onDeletePreset = { PeqEngineManager.deletePreset(it) },
-                                onSelectIndependentPreset = { PeqEngineManager.selectIndependentPreset(it) },
-                                onRevertIndependentPreset = { PeqEngineManager.revertIndependentPresetToBaseline(it) },
-                                onSaveIndependentAsNew = { newName, sourceId, revertSource, channelSwap ->
-                                    PeqEngineManager.saveAsNewIndependentPreset(
-                                        newName = newName,
-                                        sourceIndependentId = sourceId,
-                                        revertSourceToBaseline = revertSource,
-                                        channelSwap = channelSwap
+                                } else {
+                                    TrackEqSection(
+                                        settings = uiState.trackEqSettings,
+                                        notificationListenerGranted = uiState.notificationListenerGranted,
+                                        shizukuStatus = uiState.shizukuStatus,
+                                        currentPlayingTrack = uiState.currentPlayingTrack,
+                                        trackHistory = uiState.trackHistory,
+                                        trackEqRules = uiState.trackEqRules,
+                                        activeDevice = uiState.activeDevice,
+                                        presets = uiState.presets,
+                                        loudnessPoolResult = uiState.loudnessPoolResult,
+                                        onToggleEnabled = { PeqEngineManager.setTrackEqEnabled(it) },
+                                        onAllowViaShizuku = {
+                                            PeqEngineManager.allowNotificationListenerViaShizuku { granted ->
+                                                if (!granted) {
+                                                    runCatching {
+                                                        context.startActivity(
+                                                            android.content.Intent(
+                                                                android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
+                                                            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        onUpdateAllowedPackages = { PeqEngineManager.setTrackEqAllowedPackages(it) },
+                                        onClearHistory = { PeqEngineManager.clearTrackHistory() },
+                                        onOpenRuleEditorForTrack = { track, existingRule ->
+                                            trackEqEditorTarget = TrackEqEditorTarget.ForTrack(track, existingRule)
+                                        },
+                                        onOpenRuleEditorForRule = { rule ->
+                                            trackEqEditorTarget = TrackEqEditorTarget.ForRule(rule)
+                                        },
+                                        onToggleRuleEnabled = { id, en ->
+                                            PeqEngineManager.toggleTrackEqRuleEnabled(id, en)
+                                        },
+                                        onCopyRuleToCurrentDevice = { id, dev ->
+                                            PeqEngineManager.duplicateTrackEqRuleToDevice(id, dev.deviceKey, dev.displayName)
+                                        },
+                                        onDeleteRule = { PeqEngineManager.deleteTrackEqRule(it) }
                                     )
-                                },
-                                onDiscardDraftIndependent = { PeqEngineManager.discardDraftIndependent() },
-                                onSetIndependentChannelSwap = { id, enabled ->
-                                    PeqEngineManager.setIndependentPresetChannelSwap(id, enabled)
-                                },
-                                onRenameIndependentPreset = { id, name -> PeqEngineManager.renameIndependentPreset(id, name) },
-                                onDuplicateIndependentPreset = { PeqEngineManager.duplicateIndependentPreset(it) },
-                                onDeleteIndependentPreset = { PeqEngineManager.deleteIndependentPreset(it) },
-                                onImportApoFile = { openDocLauncher.launch(arrayOf("text/plain", "*/*")) },
-                                onOpenPasteApoModal = { pasteDialog = PasteDialogState(null) },
-                                onExportApoFile = {
-                                    val safeName = uiState.activeCommonPreset.name
-                                        .replace(Regex("""[^\w\- ]+"""), "_")
-                                        .trim()
-                                        .ifEmpty { "preset" }
-                                    createDocLauncher.launch("$safeName.txt")
                                 }
-                            )
+                            }
 
                             QuveTab.ROUTING -> RoutingTab(
                                 channelSwap = uiState.channelSwap,
@@ -578,6 +712,201 @@ fun MainScreen(
                     PeqEngineManager.selectSavedPreset(bundlePreset.id, applyIndependentToo = true)
                 }
             )
+        }
+
+        trackEqEditorTarget?.let { editorTarget ->
+            TrackEqEditorSheet(
+                target = editorTarget,
+                uiState = uiState,
+                onDismiss = { trackEqEditorTarget = null },
+                onSave = { rule ->
+                    PeqEngineManager.upsertTrackEqRule(rule)
+                    trackEqEditorTarget = null
+                },
+                onDelete = { ruleId ->
+                    PeqEngineManager.deleteTrackEqRule(ruleId)
+                    trackEqEditorTarget = null
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActiveTrackEqBannerCard(
+    rule: TrackEqRule,
+    presets: List<EqPreset>,
+    loudnessTrimDb: Double,
+    onTune: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val commonName = resolveTrackRuleCommonPreset(rule, presets)?.displayName()
+        ?: rule.source.basePresetName
+        ?: stringResource(R.string.track_eq_inline_label)
+    val modeLabel = stringResource(
+        if (rule.applyMode == TrackEqApplyMode.STACK) {
+            R.string.track_eq_mode_stack_short
+        } else {
+            R.string.track_eq_mode_replace_short
+        }
+    )
+    val loudnessText = if (rule.loudnessMatchEnabled) {
+        stringResource(R.string.track_eq_rule_loudness_trim, loudnessTrimDb)
+    } else {
+        stringResource(R.string.track_eq_rule_loudness_off)
+    }
+
+    ElevatedCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = LucideIcons.Music,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.track_eq_active_banner_title, rule.criteria.title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "$modeLabel · ${stringResource(R.string.track_eq_active_banner_sub, commonName, loudnessText)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onTune,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = stringResource(R.string.track_eq_action_tune),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = stringResource(R.string.track_eq_action_dismiss),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DismissedTrackEqBannerCard(
+    rule: TrackEqRule,
+    activePresetName: String,
+    onReapply: () -> Unit,
+    onEdit: () -> Unit,
+) {
+    ElevatedCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = LucideIcons.Music,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.track_eq_dismissed_banner_title, rule.criteria.title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = stringResource(R.string.track_eq_dismissed_banner_sub, activePresetName),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onReapply,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = stringResource(R.string.track_eq_action_reapply),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = onEdit,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = stringResource(R.string.track_eq_action_edit),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
 }

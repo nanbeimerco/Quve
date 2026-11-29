@@ -6,6 +6,7 @@ import com.superglobalpeq.app.model.FilterType
 import com.superglobalpeq.app.model.PeqBand
 import com.superglobalpeq.app.model.SwapPosition
 import com.superglobalpeq.app.model.clampPreampDb
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.log10
@@ -255,7 +256,8 @@ object FrequencyResponseCalculator {
 }
 
 /**
- * Thread-safe, zero-allocation (in audio thread) 64-bit TDF-II stereo parametric EQ processor.
+ * Thread-safe, zero-allocation (in audio thread) 64-bit TDF-II stereo parametric EQ processor
+ * with 30 ms click-free crossfade on live configuration transitions.
  */
 class StereoPeqProcessor(private val sampleRate: Double = 48000.0) {
     private class CompiledChain(
@@ -268,7 +270,20 @@ class StereoPeqProcessor(private val sampleRate: Double = 48000.0) {
         val commonCoeffs: Array<BiquadCoefficients>,
         val leftCoeffs: Array<BiquadCoefficients>,
         val rightCoeffs: Array<BiquadCoefficients>
-    )
+    ) {
+        // Owned exclusively by the audio thread once adopted.
+        val commonLeftStates = Array(commonCoeffs.size) { BiquadState() }
+        val commonRightStates = Array(commonCoeffs.size) { BiquadState() }
+        val indepLeftStates = Array(leftCoeffs.size) { BiquadState() }
+        val indepRightStates = Array(rightCoeffs.size) { BiquadState() }
+
+        fun resetStates() {
+            for (s in commonLeftStates) s.reset()
+            for (s in commonRightStates) s.reset()
+            for (s in indepLeftStates) s.reset()
+            for (s in indepRightStates) s.reset()
+        }
+    }
 
     @Volatile
     private var activeChain = CompiledChain(
@@ -283,12 +298,12 @@ class StereoPeqProcessor(private val sampleRate: Double = 48000.0) {
         rightCoeffs = emptyArray()
     )
 
-    // Accessed exclusively by the real-time audio thread; topology changes resize cleanly.
-    private var commonLeftStates = emptyArray<BiquadState>()
-    private var commonRightStates = emptyArray<BiquadState>()
-    private var indepLeftStates = emptyArray<BiquadState>()
-    private var indepRightStates = emptyArray<BiquadState>()
+    private val pendingChain = AtomicReference<CompiledChain?>(null)
+    private var outgoingChain: CompiledChain? = null
+    private var fadeRemaining = 0
     private var statesValid = false
+    private var lastOutL = 0.0
+    private var lastOutR = 0.0
 
     fun updateConfig(config: ActiveDspConfig) {
         val preset = config.preset
@@ -302,86 +317,140 @@ class StereoPeqProcessor(private val sampleRate: Double = 48000.0) {
             BiquadCoefficients.fromBand(it, sampleRate)
         }.toTypedArray()
 
-        activeChain = CompiledChain(
+        val next = CompiledChain(
             bypass = config.bypass,
             channelSwap = config.channelSwap,
             swapPosition = config.swapPosition,
-            commonPreampLinear = dbToLinear(preset.commonPreampDb),
+            commonPreampLinear = dbToLinear(preset.commonPreampDb + config.loudnessTrimDb),
             leftPreampLinear = dbToLinear(preset.leftPreampDb),
             rightPreampLinear = dbToLinear(preset.rightPreampDb),
             commonCoeffs = common,
             leftCoeffs = left,
             rightCoeffs = right
         )
+        pendingChain.set(next)
     }
 
     fun resetStates() {
         statesValid = false
+        outgoingChain = null
+        fadeRemaining = 0
+        pendingChain.getAndSet(null)?.let {
+            activeChain = it
+        }
+        activeChain.resetStates()
     }
 
-    fun processInterleavedPcm16(pcm: ShortArray, sampleCount: Int) {
-        val chain = activeChain
+    private fun adoptPendingIfReady(allowFade: Boolean) {
+        if (fadeRemaining > 0 && allowFade) return
+        val next = pendingChain.getAndSet(null) ?: return
+        if (!allowFade || !statesValid) {
+            activeChain = next
+            outgoingChain = null
+            fadeRemaining = 0
+        } else {
+            outgoingChain = activeChain
+            activeChain = next
+            fadeRemaining = CROSSFADE_FRAMES
+        }
+        statesValid = true
+    }
+
+    private fun processSampleOnChain(chain: CompiledChain, leftIn: Double, rightIn: Double) {
         if (chain.bypass) {
             if (chain.channelSwap) {
-                var i = 0
-                while (i + 1 < sampleCount) {
-                    val tmp = pcm[i]
-                    pcm[i] = pcm[i + 1]
-                    pcm[i + 1] = tmp
-                    i += 2
-                }
+                lastOutL = rightIn
+                lastOutR = leftIn
+            } else {
+                lastOutL = leftIn
+                lastOutR = rightIn
             }
             return
         }
 
-        ensureStateArrays(chain)
-
         val commonCoeffs = chain.commonCoeffs
+        val commonLeftStates = chain.commonLeftStates
+        val commonRightStates = chain.commonRightStates
         val leftCoeffs = chain.leftCoeffs
+        val indepLeftStates = chain.indepLeftStates
         val rightCoeffs = chain.rightCoeffs
+        val indepRightStates = chain.indepRightStates
         val swapBefore = chain.channelSwap && chain.swapPosition == SwapPosition.BEFORE_INDEPENDENT_EQ
         val swapAfter = chain.channelSwap && chain.swapPosition == SwapPosition.AFTER_INDEPENDENT_EQ
 
+        var l = leftIn * chain.commonPreampLinear
+        var r = rightIn * chain.commonPreampLinear
+        for (k in commonCoeffs.indices) {
+            val c = commonCoeffs[k]
+            l = commonLeftStates[k].process(l, c)
+            r = commonRightStates[k].process(r, c)
+        }
+
+        if (swapBefore) {
+            val tmp = l
+            l = r
+            r = tmp
+        }
+
+        l *= chain.leftPreampLinear
+        for (k in leftCoeffs.indices) {
+            l = indepLeftStates[k].process(l, leftCoeffs[k])
+        }
+        r *= chain.rightPreampLinear
+        for (k in rightCoeffs.indices) {
+            r = indepRightStates[k].process(r, rightCoeffs[k])
+        }
+
+        if (swapAfter) {
+            val tmp = l
+            l = r
+            r = tmp
+        }
+
+        lastOutL = l
+        lastOutR = r
+    }
+
+    fun processInterleavedPcm16(pcm: ShortArray, sampleCount: Int) {
+        adoptPendingIfReady(allowFade = true)
+        statesValid = true
+
         var i = 0
         while (i + 1 < sampleCount) {
-            var l = pcm[i] * INV_32768
-            var r = pcm[i + 1] * INV_32768
-
-            // Stage 1: Common (L+R) preamp and filters
-            l *= chain.commonPreampLinear
-            r *= chain.commonPreampLinear
-            for (k in commonCoeffs.indices) {
-                val c = commonCoeffs[k]
-                l = commonLeftStates[k].process(l, c)
-                r = commonRightStates[k].process(r, c)
+            if (fadeRemaining <= 0 && pendingChain.get() != null) {
+                adoptPendingIfReady(allowFade = true)
             }
-
-            // Stage 2: Default hardware-preserving channel swap (before independent L/R EQ)
-            if (swapBefore) {
-                val tmp = l
-                l = r
-                r = tmp
+            val inL = pcm[i] * INV_32768
+            val inR = pcm[i + 1] * INV_32768
+            val out = outgoingChain
+            if (fadeRemaining > 0 && out != null) {
+                processSampleOnChain(out, inL, inR)
+                val oldL = lastOutL
+                val oldR = lastOutR
+                processSampleOnChain(activeChain, inL, inR)
+                val newL = lastOutL
+                val newR = lastOutR
+                val t = 1.0 - (fadeRemaining - 1).toDouble() / CROSSFADE_FRAMES.toDouble()
+                pcm[i] = quantizeSoftLimited(oldL + (newL - oldL) * t)
+                pcm[i + 1] = quantizeSoftLimited(oldR + (newR - oldR) * t)
+                fadeRemaining--
+                if (fadeRemaining <= 0) {
+                    outgoingChain = null
+                }
+            } else {
+                val chain = activeChain
+                if (chain.bypass) {
+                    if (chain.channelSwap) {
+                        val tmp = pcm[i]
+                        pcm[i] = pcm[i + 1]
+                        pcm[i + 1] = tmp
+                    }
+                } else {
+                    processSampleOnChain(chain, inL, inR)
+                    pcm[i] = quantizeSoftLimited(lastOutL)
+                    pcm[i + 1] = quantizeSoftLimited(lastOutR)
+                }
             }
-
-            // Stage 3: Independent Left / Right calibration preamp and filters
-            l *= chain.leftPreampLinear
-            for (k in leftCoeffs.indices) {
-                l = indepLeftStates[k].process(l, leftCoeffs[k])
-            }
-            r *= chain.rightPreampLinear
-            for (k in rightCoeffs.indices) {
-                r = indepRightStates[k].process(r, rightCoeffs[k])
-            }
-
-            // Stage 4: Optional post-calibration swap (for reversed output wiring)
-            if (swapAfter) {
-                val tmp = l
-                l = r
-                r = tmp
-            }
-
-            pcm[i] = quantizeSoftLimited(l)
-            pcm[i + 1] = quantizeSoftLimited(r)
             i += 2
         }
     }
@@ -390,59 +459,15 @@ class StereoPeqProcessor(private val sampleRate: Double = 48000.0) {
      * Convenience helper for unit testing double stereo buffers without 16-bit quantization.
      */
     fun processStereoSampleDouble(leftIn: Double, rightIn: Double): Pair<Double, Double> {
-        val chain = activeChain
-        if (chain.bypass) {
-            return if (chain.channelSwap) rightIn to leftIn else leftIn to rightIn
-        }
-        ensureStateArrays(chain)
-
-        var l = leftIn * chain.commonPreampLinear
-        var r = rightIn * chain.commonPreampLinear
-        for (k in chain.commonCoeffs.indices) {
-            val c = chain.commonCoeffs[k]
-            l = commonLeftStates[k].process(l, c)
-            r = commonRightStates[k].process(r, c)
-        }
-
-        if (chain.channelSwap && chain.swapPosition == SwapPosition.BEFORE_INDEPENDENT_EQ) {
-            val tmp = l
-            l = r
-            r = tmp
-        }
-
-        l *= chain.leftPreampLinear
-        for (k in chain.leftCoeffs.indices) {
-            l = indepLeftStates[k].process(l, chain.leftCoeffs[k])
-        }
-        r *= chain.rightPreampLinear
-        for (k in chain.rightCoeffs.indices) {
-            r = indepRightStates[k].process(r, chain.rightCoeffs[k])
-        }
-
-        if (chain.channelSwap && chain.swapPosition == SwapPosition.AFTER_INDEPENDENT_EQ) {
-            val tmp = l
-            l = r
-            r = tmp
-        }
-        return l to r
-    }
-
-    private fun ensureStateArrays(chain: CompiledChain) {
-        if (!statesValid || commonLeftStates.size != chain.commonCoeffs.size) {
-            commonLeftStates = Array(chain.commonCoeffs.size) { BiquadState() }
-            commonRightStates = Array(chain.commonCoeffs.size) { BiquadState() }
-        }
-        if (!statesValid || indepLeftStates.size != chain.leftCoeffs.size) {
-            indepLeftStates = Array(chain.leftCoeffs.size) { BiquadState() }
-        }
-        if (!statesValid || indepRightStates.size != chain.rightCoeffs.size) {
-            indepRightStates = Array(chain.rightCoeffs.size) { BiquadState() }
-        }
+        adoptPendingIfReady(allowFade = false)
         statesValid = true
+        processSampleOnChain(activeChain, leftIn, rightIn)
+        return lastOutL to lastOutR
     }
 
     companion object {
         private const val INV_32768 = 1.0 / 32768.0
+        internal const val CROSSFADE_FRAMES = 1440 // 30 ms @ 48 kHz
 
         private fun dbToLinear(db: Double): Double = 10.0.pow(db / 20.0)
     }

@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity() {
         QuveSettings.syncLocaleFromSystem(this)
         PeqEngineManager.onAppLocaleChanged()
         PeqEngineManager.refreshShizukuStatus()
+        PeqEngineManager.refreshNotificationListenerStatus()
         PeqEngineManager.startTelemetryPolling(true)
         ShootoutManager.setAppVisible(true)
     }
