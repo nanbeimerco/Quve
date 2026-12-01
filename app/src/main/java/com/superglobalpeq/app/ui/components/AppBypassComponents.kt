@@ -693,9 +693,9 @@ fun AppLatencyEditorSheet(
                 }
             )
 
-            if (useCustom) {
+            if (overrideMs != null) {
                 LatencyTuningControlBlock(
-                    targetMs = overrideMs ?: globalLowLatencyTargetMs,
+                    targetMs = overrideMs,
                     onTargetMsChange = { ms, persist -> onChangeOverride(ms, persist) },
                     titleText = stringResource(R.string.app_latency_custom_target_label)
                 )
@@ -769,7 +769,6 @@ fun AppRoutingPickerSheet(
     var candidates by remember { mutableStateOf<List<AppBypassCandidate>?>(null) }
     var draftModes by remember(initialModes) { mutableStateOf(initialModes) }
     var draftOverrides by remember(initialLatencyOverrides) { mutableStateOf(initialLatencyOverrides) }
-    var expandedCustomPkg by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var filterTabIndex by remember { mutableIntStateOf(0) } // 0 = standard, 1 = all (+system)
 
@@ -1025,35 +1024,12 @@ fun AppRoutingPickerSheet(
                                             }
                                             if (chosen != AppAudioMode.LOW_LATENCY) {
                                                 draftOverrides = draftOverrides - app.packageName
-                                                if (expandedCustomPkg == app.packageName) {
-                                                    expandedCustomPkg = null
-                                                }
                                             }
                                         }
                                     )
 
                                     AnimatedVisibility(visible = mode == AppAudioMode.LOW_LATENCY) {
                                         val overrideMs = draftOverrides[app.packageName]
-                                        val isSliderOpen = expandedCustomPkg == app.packageName
-                                        val pickerLabels = listOf(
-                                            stringResource(R.string.app_latency_picker_global, globalLowLatencyTargetMs),
-                                            "5ms",
-                                            "15ms",
-                                            "35ms",
-                                            if (overrideMs != null && overrideMs !in LATENCY_PRESET_TARGETS_MS) {
-                                                "${overrideMs}ms"
-                                            } else {
-                                                stringResource(R.string.app_latency_picker_custom)
-                                            }
-                                        )
-                                        val selectedChipIdx = when {
-                                            isSliderOpen -> 4
-                                            overrideMs == null -> 0
-                                            overrideMs == 5 -> 1
-                                            overrideMs == 15 -> 2
-                                            overrideMs == 35 -> 3
-                                            else -> 4
-                                        }
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -1061,39 +1037,24 @@ fun AppRoutingPickerSheet(
                                             verticalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             ExpressiveSegmentBar(
-                                                labels = pickerLabels,
-                                                selectedIndex = selectedChipIdx,
+                                                labels = listOf(
+                                                    stringResource(R.string.app_latency_source_global, globalLowLatencyTargetMs),
+                                                    stringResource(R.string.app_latency_source_custom)
+                                                ),
+                                                selectedIndex = if (overrideMs != null) 1 else 0,
                                                 onSelect = { chipIdx ->
-                                                    when (chipIdx) {
-                                                        0 -> {
-                                                            draftOverrides = draftOverrides - app.packageName
-                                                            if (expandedCustomPkg == app.packageName) expandedCustomPkg = null
-                                                        }
-                                                        1 -> {
-                                                            draftOverrides = draftOverrides + (app.packageName to 5)
-                                                            if (expandedCustomPkg == app.packageName) expandedCustomPkg = null
-                                                        }
-                                                        2 -> {
-                                                            draftOverrides = draftOverrides + (app.packageName to 15)
-                                                            if (expandedCustomPkg == app.packageName) expandedCustomPkg = null
-                                                        }
-                                                        3 -> {
-                                                            draftOverrides = draftOverrides + (app.packageName to 35)
-                                                            if (expandedCustomPkg == app.packageName) expandedCustomPkg = null
-                                                        }
-                                                        else -> {
-                                                            if (overrideMs == null) {
-                                                                draftOverrides = draftOverrides + (app.packageName to globalLowLatencyTargetMs)
-                                                            }
-                                                            expandedCustomPkg = if (isSliderOpen) null else app.packageName
-                                                        }
+                                                    if (chipIdx == 0) {
+                                                        draftOverrides = draftOverrides - app.packageName
+                                                    } else {
+                                                        draftOverrides = draftOverrides + (
+                                                            app.packageName to (overrideMs ?: globalLowLatencyTargetMs)
+                                                        )
                                                     }
                                                 }
                                             )
-                                            AnimatedVisibility(visible = isSliderOpen) {
-                                                val currentMs = overrideMs ?: globalLowLatencyTargetMs
+                                            AnimatedVisibility(visible = overrideMs != null) {
                                                 LatencyTuningControlBlock(
-                                                    targetMs = currentMs,
+                                                    targetMs = overrideMs ?: globalLowLatencyTargetMs,
                                                     onTargetMsChange = { ms, _ ->
                                                         draftOverrides = draftOverrides + (app.packageName to ms)
                                                     },
