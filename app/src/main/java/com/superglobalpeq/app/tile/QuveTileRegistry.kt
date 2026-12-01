@@ -145,8 +145,14 @@ object QuveTileRegistry {
         subShizukuPerm = localized.getString(R.string.tile_sub_shizuku_perm),
         formatShootoutRound = { round -> localized.getString(R.string.tile_sub_shootout_round, round) },
         subShootoutActive = localized.getString(R.string.tile_sub_shootout_active),
-        subLowLatGlobal = localized.getString(R.string.tile_sub_low_lat_global),
-        subLowLatPerApp = localized.getString(R.string.tile_sub_low_lat_per_app),
+        formatLowLatGlobal = { ms -> localized.getString(R.string.tile_sub_low_lat_global, ms) },
+        formatLowLatPerApp = { ms ->
+            if (ms != null) {
+                localized.getString(R.string.tile_sub_low_lat_per_app_ms, ms)
+            } else {
+                localized.getString(R.string.tile_sub_low_lat_per_app)
+            }
+        },
         subLowLatStandard = localized.getString(R.string.tile_sub_low_lat_standard),
         subSwapOn = localized.getString(R.string.tile_sub_swap_on),
         subSwapOff = localized.getString(R.string.tile_sub_swap_off),
@@ -178,6 +184,9 @@ object QuveTileRegistry {
             channelSwap = uiState.channelSwap,
             globalLowLatency = uiState.globalLowLatency,
             perAppLowLatencyActive = uiState.telemetry.perAppLowLatencyActive,
+            globalLowLatencyTargetMs = uiState.globalLowLatencyTargetMs,
+            perAppLowLatencyTargetMs = uiState.telemetry.perAppLowLatencyTargetMs,
+            activeLatencyTargetMs = uiState.telemetry.activeLatencyTargetMs,
             shootoutRound = shootoutState.running?.round,
         )
     }

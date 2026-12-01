@@ -287,28 +287,53 @@
     <string name="default_output_label">標準出力</string>
     <string name="connected_device_label">接続機器</string>
 
-    <!-- App Bypass & Low Latency -->
-    <string name="low_latency_badge">低遅延</string>
-    <string name="low_latency_short_label">低遅延</string>
-    <string name="routing_low_latency_title">全体一括 低遅延モード</string>
-    <string name="routing_low_latency_subtitle_on">ゲーム・動画向けに最小バッファで高速応答</string>
-    <string name="routing_low_latency_subtitle_off">標準バッファで音切れ耐性を優先</string>
-    <string name="routing_low_latency_flow_global_on">全体一括 低遅延 ON — 4 ms 処理と動的キュー制御（バイパス対象を除く全アプリに適用）</string>
-    <string name="routing_low_latency_flow_per_app_on">個別低遅延が自動稼働中 — 指定アプリの再生を検知したため低遅延モードへ切替済み</string>
-    <string name="routing_low_latency_flow_standard">標準モード稼働中 — 10 ms 安定バッファ（アプリ別設定が「低遅延」のアプリ再生時のみ自動で切替）</string>
+    <!-- App Bypass & Buffer Control -->
+    <string name="low_latency_badge">バッファ</string>
+    <string name="low_latency_badge_ms">%1$d ms</string>
+    <string name="low_latency_badge_per_app_ms">アプリ %1$d ms</string>
+    <string name="low_latency_short_label">バッファ</string>
+    <string name="routing_low_latency_title">全体一括 バッファ制御</string>
+    <string name="routing_low_latency_subtitle_on">設定したバッファ量で低遅延・応答性を制御</string>
+    <string name="routing_low_latency_subtitle_off">標準バッファで音切れ耐性を最優先</string>
+    <string name="routing_low_latency_flow_global_on">全体一括 バッファ制御 ON — 動的キュー制御（バイパス対象を除く全アプリに適用）</string>
+    <string name="routing_low_latency_flow_global_on_ms">全体一括 バッファ制御 ON — 目標 %1$d ms で動的キュー制御（個別設定があるアプリは上書き）</string>
+    <string name="routing_low_latency_flow_per_app_on">アプリ別バッファが自動稼働中 — 指定アプリの再生を検知して切替済み</string>
+    <string name="routing_low_latency_flow_per_app_on_ms">アプリ別バッファが稼働中 — 指定アプリ向けに目標 %1$d ms で動作中</string>
+    <string name="routing_low_latency_flow_standard">標準バッファ稼働中 — 10 ms 自動安定バッファ（アプリ別設定が「バッファ」のアプリ再生時のみ自動で切替）</string>
+    <string name="latency_target_label">目標バッファ量</string>
+    <string name="latency_ms_value">%1$d ms</string>
+    <string name="latency_preset_minimal">低遅延 5ms</string>
+    <string name="latency_preset_balanced">バランス 15ms</string>
+    <string name="latency_preset_stable">安定 35ms</string>
+    <string name="latency_preset_custom">カスタム</string>
+    <string name="latency_scale_min">4 ms (応答優先)</string>
+    <string name="latency_scale_max">60 ms (安定優先)</string>
+    <string name="latency_extreme_warning">4〜6 ms では端末負荷や Bluetooth の状況によって音切れが発生する場合があります。</string>
+    <string name="latency_telemetry_live">実測キュー %1$s ms • バッファ上限 %2$d ms • ドロップ %3$d 回</string>
+    <string name="latency_internal_buffer_note">※ Quve 内部の追加バッファ量を調整します（Bluetooth 等の機器固有遅延は別途発生します）</string>
     <string name="app_mode_standard">標準</string>
     <string name="app_mode_bypass">バイパス</string>
-    <string name="app_mode_low_latency">低遅延</string>
+    <string name="app_mode_low_latency">バッファ</string>
     <string name="routing_app_rules_title">アプリ別オーディオ動作 (%1$d)</string>
-    <string name="routing_app_rules_desc">アプリごとに「標準（通常EQ）」「バイパス（Quveを完全スキップ）」「低遅延（再生時のみ自動で最小遅延へ切替）」を選択できます。</string>
-    <string name="routing_app_rules_global_hint">現在「全体一括 低遅延 ON」のため、標準アプリも低遅延で動作します（バイパスアプリは引き続き除外）。</string>
-    <string name="routing_app_rules_empty">現在はすべてのアプリが「標準（デフォルト）」です。アプリごとにバイパスや低遅延を設定できます。</string>
+    <string name="routing_app_rules_desc">アプリごとに「標準（全体設定に従う）」「バイパス（Quveを完全スキップ）」「バッファ（再生時のみ全体値または個別 ms を適用）」を選択できます。</string>
+    <string name="routing_app_rules_global_hint">現在「全体一括 バッファ制御 ON (%1$d ms)」です。標準アプリはこの値で動作し、個別 ms 指定があるアプリは上書きされます。</string>
+    <string name="routing_app_rules_empty">現在はすべてのアプリが「標準（デフォルト）」です。アプリごとにバイパスやバッファを設定できます。</string>
+    <string name="app_latency_chip_global">バッファ: 全体設定 (%1$d ms)</string>
+    <string name="app_latency_chip_custom">バッファ: 個別 %1$d ms</string>
+    <string name="app_latency_edit_cd">%1$s のバッファ量を調整</string>
+    <string name="app_latency_sheet_subtitle">アプリ別の目標バッファ量設定</string>
+    <string name="app_latency_source_global">全体設定 (%1$dms)</string>
+    <string name="app_latency_source_custom">個別指定</string>
+    <string name="app_latency_custom_target_label">このアプリの目標バッファ</string>
+    <string name="app_latency_inherit_desc">このアプリが再生中、全体一括スイッチが OFF の場合でも全体設定値（%1$d ms）のバッファで自動稼働します。</string>
+    <string name="app_latency_picker_global">全体 (%1$dms)</string>
+    <string name="app_latency_picker_custom">個別</string>
     <string name="action_select_app_rules">アプリを設定</string>
     <string name="action_reset_all_standard">すべて標準へ</string>
     <string name="cd_reset_app_standard">%1$s を標準に戻す</string>
     <string name="app_rules_picker_title">アプリ別オーディオ動作</string>
-    <string name="app_rules_picker_subtitle">設定済み %1$d 件（低遅延 %2$d • バイパス %3$d）</string>
-    <string name="app_rules_picker_subtitle_hint">標準 ⇄ 低遅延は音切れなく即時反映 • バイパス変更時は再接続</string>
+    <string name="app_rules_picker_subtitle">設定済み %1$d 件（バッファ %2$d • バイパス %3$d）</string>
+    <string name="app_rules_picker_subtitle_hint">標準 ⇄ バッファは音切れなく即時反映 • バイパス変更時は再接続</string>
     <string name="routing_bypass_apps_title">処理バイパスアプリ (%1$d)</string>
     <string name="routing_bypass_apps_desc">選択したアプリは Quve のループバック処理を通さず、Android 標準の音声経路で直接再生します。</string>
     <string name="routing_bypass_apps_empty">バイパス中のアプリはありません（すべてのメディア・ゲーム音声に Quve を適用）。</string>
@@ -326,8 +351,8 @@
     <string name="bypass_uid_badge">UID %1$d</string>
     <string name="bypass_not_installed">未インストール</string>
     <string name="action_apply_count">適用 (%1$d)</string>
-    <string name="banner_global_low_latency_on">全体一括 低遅延モードを ON にしました</string>
-    <string name="banner_global_low_latency_off">全体一括 低遅延モードを OFF にしました</string>
+    <string name="banner_global_low_latency_on">全体一括 バッファ制御を ON にしました</string>
+    <string name="banner_global_low_latency_off">全体一括 バッファ制御を OFF にしました</string>
     <string name="banner_app_rules_updated">アプリ別オーディオ動作を更新しました (%1$d 件)</string>
     <string name="banner_app_rules_cleared">すべてのアプリを標準に戻しました</string>
     <string name="banner_bypass_apps_updated">バイパス対象アプリを更新しました (%1$d 件)</string>
@@ -337,7 +362,7 @@
     <string name="routing_bg_persistence_title">バックグラウンド EQ 維持モード</string>
     <string name="routing_bg_persistence_subtitle_on">本体が落とされても DSP 維持 &amp; 機器別プリセットを自動切替</string>
     <string name="routing_bg_persistence_subtitle_off">通常ライフサイクル（本体終了と同時に EQ も停止）</string>
-    <string name="routing_bg_persistence_desc_on">OS に Quve 本体が終了されても Shizuku 側 DSP デーモンを動かし続け、出力機器の変更を検知して即座に機種別プリセット・Auto EQ OFF を自動適用します。本体復帰時は音切れさせず同期します。（稼働中の切替時のみ一瞬再接続します）</string>
+    <string name="routing_bg_persistence_desc_on">OS に Quve 本体が終了されても Shizuku 側 DSP デーモンを動かし続け、出力機器の変更を検知して即座に機種別プリセット・EQ自動オフを自動適用します。本体復帰時は音切れさせず同期します。（稼働中の切替時のみ一瞬再接続します）</string>
     <string name="routing_bg_persistence_desc_off">Shizuku 側 DSP をアプリに紐づけて動作し、本体終了時に完全停止します。バックグラウンドで EQ が切れる場合は ON にしてください。（稼働中の切替時のみ一瞬再接続します）</string>
     <string name="banner_background_persistence_on">バックグラウンド EQ 維持モードを ON にしました</string>
     <string name="banner_background_persistence_off">バックグラウンド EQ 維持モードを OFF にしました</string>
@@ -415,7 +440,7 @@
     <!-- Quick Settings Tiles -->
     <string name="tile_power_label">Quve PEQ</string>
     <string name="tile_preset_label">Quve プリセット</string>
-    <string name="tile_low_latency_label">Quve 低遅延</string>
+    <string name="tile_low_latency_label">Quve バッファ</string>
     <string name="tile_channel_swap_label">Quve L⇄R</string>
 
     <string name="tile_sub_off">OFF</string>
@@ -424,9 +449,10 @@
     <string name="tile_sub_shizuku_perm">Shizuku 要権限</string>
     <string name="tile_sub_shootout_round">Shootout 第%1$d戦</string>
     <string name="tile_sub_shootout_active">Shootout 実行中</string>
-    <string name="tile_sub_low_lat_global">全体 ON (4ms)</string>
-    <string name="tile_sub_low_lat_per_app">アプリ自動 ON</string>
-    <string name="tile_sub_low_lat_standard">標準 (10ms)</string>
+    <string name="tile_sub_low_lat_global">全体 (%1$dms)</string>
+    <string name="tile_sub_low_lat_per_app">アプリ自動</string>
+    <string name="tile_sub_low_lat_per_app_ms">アプリ (%1$dms)</string>
+    <string name="tile_sub_low_lat_standard">標準</string>
     <string name="tile_sub_swap_on">反転 ON</string>
     <string name="tile_sub_swap_off">標準 (L→L)</string>
 
@@ -449,7 +475,7 @@
     <string name="qs_section_desc">Quve の操作タイルを 1 タップでコントロールセンターへ追加できます。各タイルを長押しすると Quve の該当タブを開きます。</string>
     <string name="qs_tile_power_desc">PEQ マスター電源を ON/OFF。適用中プリセットや機器連動 OFF 状態を表示</string>
     <string name="qs_tile_preset_desc">再生アプリを離れずに共通 / L/R プリセットを切り替えられるシートを表示</string>
-    <string name="qs_tile_low_latency_desc">全体一括 低遅延モード (4ms) を音切れなしで即時 ON/OFF</string>
+    <string name="qs_tile_low_latency_desc">全体一括 バッファ制御（低遅延など）を音切れなしで即時 ON/OFF</string>
     <string name="qs_tile_channel_swap_desc">L⇄R チャンネルスワップをアプリを開かずに 1 タップ切替</string>
     <string name="qs_action_add_tile">追加</string>
     <string name="qs_msg_added">「%1$s」をコントロールセンターに追加しました</string>
@@ -461,10 +487,10 @@
     <string name="lr_swap_switch_label">選択時に L⇄R チャンネルスワップを ON</string>
     <string name="badge_lr_swap_on">L⇄R ON</string>
 
-    <!-- Track EQ (楽曲別自動EQ切替) -->
+    <!-- Track EQ (楽曲別EQ切替) -->
     <string name="presets_segment_presets">プリセット</string>
     <string name="presets_segment_track_eq">曲別EQ</string>
-    <string name="track_eq_title">楽曲別オートEQ</string>
+    <string name="track_eq_title">楽曲別EQ</string>
     <string name="track_eq_desc">再生中の曲に合わせて接続機器ごとに共通EQを自動切替します（L/R補正は維持）。</string>
     <string name="track_eq_enable_label">曲別EQ自動切替を有効化</string>
     <string name="track_eq_enable_sub_on">選択アプリを監視し、一致した曲のEQを適用中</string>

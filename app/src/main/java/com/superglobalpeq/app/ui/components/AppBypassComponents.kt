@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.util.LruCache
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,6 +36,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -49,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalConfiguration
@@ -64,12 +68,20 @@ import com.superglobalpeq.app.R
 import com.superglobalpeq.app.model.AppAudioMode
 import com.superglobalpeq.app.model.AppBypassCandidate
 import com.superglobalpeq.app.model.AppRuleItem
+import com.superglobalpeq.app.model.LATENCY_PRESET_TARGETS_MS
+import com.superglobalpeq.app.model.MAX_LATENCY_TARGET_MS
+import com.superglobalpeq.app.model.MIN_LATENCY_TARGET_MS
+import com.superglobalpeq.app.model.clampLatencyTargetMs
+import com.superglobalpeq.app.service.EngineTelemetry
 import com.superglobalpeq.app.service.PeqEngineManager
+import com.superglobalpeq.app.ui.haptics.Haptic
+import com.superglobalpeq.app.ui.haptics.rememberHaptics
 import com.superglobalpeq.app.ui.icons.LucideIcons
 import com.superglobalpeq.app.ui.theme.LocalQuveExpressiveColorScheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private object AppIconMemoryCache {
     private val cache = LruCache<String, ImageBitmap>(120)
@@ -145,14 +157,185 @@ fun AppIconBadge(
 }
 
 @Composable
+fun LatencyTuningControlBlock(
+    targetMs: Int,
+    onTargetMsChange: (ms: Int, persist: Boolean) -> Unit,
+    titleText: String = stringResource(R.string.latency_target_label),
+    modifier: Modifier = Modifier,
+) {
+    val expressiveColors = LocalQuveExpressiveColorScheme.current ?: MaterialTheme.colorScheme
+    val haptics = rememberHaptics()
+    val clampedTarget = clampLatencyTargetMs(targetMs)
+    var latestDragMs by remember(clampedTarget) { mutableIntStateOf(clampedTarget) }
+    val presetIdx = LATENCY_PRESET_TARGETS_MS.indexOf(clampedTarget)
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = titleText,
+                style = MaterialTheme.typography.labelLarge,
+                color = expressiveColors.onSurface,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (presetIdx < 0) {
+                    Surface(
+                        color = expressiveColors.secondaryContainer,
+                        shape = CircleShape
+                    ) {
+                        Text(
+                            text = stringResource(R.string.latency_preset_custom),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = expressiveColors.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Surface(
+                    color = expressiveColors.primaryContainer,
+                    shape = CircleShape
+                ) {
+                    Text(
+                        text = stringResource(R.string.latency_ms_value, clampedTarget),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = expressiveColors.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
+
+        ExpressiveSegmentBar(
+            labels = listOf(
+                stringResource(R.string.latency_preset_minimal),
+                stringResource(R.string.latency_preset_balanced),
+                stringResource(R.string.latency_preset_stable),
+            ),
+            selectedIndex = presetIdx,
+            onSelect = { idx ->
+                onTargetMsChange(LATENCY_PRESET_TARGETS_MS[idx], true)
+            }
+        )
+
+        Slider(
+            value = clampedTarget.toFloat(),
+            onValueChange = { raw ->
+                val snapped = clampLatencyTargetMs(raw.roundToInt())
+                if (snapped != latestDragMs) {
+                    latestDragMs = snapped
+                    haptics.play(Haptic.Tick)
+                    onTargetMsChange(snapped, false)
+                }
+            },
+            onValueChangeFinished = {
+                onTargetMsChange(latestDragMs, true)
+            },
+            valueRange = MIN_LATENCY_TARGET_MS.toFloat()..MAX_LATENCY_TARGET_MS.toFloat(),
+            steps = MAX_LATENCY_TARGET_MS - MIN_LATENCY_TARGET_MS - 1,
+            colors = SliderDefaults.colors(
+                thumbColor = expressiveColors.primary,
+                activeTrackColor = expressiveColors.primary,
+                inactiveTrackColor = expressiveColors.surfaceContainerHighest,
+                activeTickColor = Color.Transparent,
+                inactiveTickColor = Color.Transparent,
+            )
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = stringResource(R.string.latency_scale_min),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = stringResource(R.string.latency_scale_max),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        AnimatedVisibility(visible = clampedTarget <= 6) {
+            Surface(
+                color = expressiveColors.tertiaryContainer.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = stringResource(R.string.latency_extreme_warning),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = expressiveColors.onTertiaryContainer,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun LatencyTelemetryNote(
+    telemetry: EngineTelemetry,
+    modifier: Modifier = Modifier,
+) {
+    val sr = telemetry.sampleRate.coerceAtLeast(1)
+    val queuedMs = telemetry.queuedFrames * 1000.0 / sr
+    val trackBufMs = (telemetry.trackBufferFrames * 1000.0 / sr).roundToInt()
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (telemetry.isRunning) {
+            Text(
+                text = stringResource(
+                    R.string.latency_telemetry_live,
+                    String.format(Locale.US, "%.1f", queuedMs),
+                    trackBufMs,
+                    telemetry.lowLatencyDroppedBlocks
+                ),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+        Text(
+            text = stringResource(R.string.latency_internal_buffer_note),
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
 fun AppRoutingSection(
     appRules: List<AppRuleItem>,
     globalLowLatency: Boolean,
+    globalLowLatencyTargetMs: Int,
+    telemetry: EngineTelemetry,
     onOpenPicker: () -> Unit,
     onChangeAppMode: (String, AppAudioMode) -> Unit,
+    onChangeAppLatencyOverride: (String, Int?, Boolean) -> Unit,
     onResetAll: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var editingLatencyAppPkg by remember { mutableStateOf<String?>(null) }
+    val editingApp = remember(editingLatencyAppPkg, appRules) {
+        editingLatencyAppPkg?.let { pkg -> appRules.firstOrNull { it.packageName == pkg } }
+    }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -234,7 +417,7 @@ fun AppRoutingSection(
                                 modifier = Modifier.size(15.dp)
                             )
                             Text(
-                                text = stringResource(R.string.routing_app_rules_global_hint),
+                                text = stringResource(R.string.routing_app_rules_global_hint, globalLowLatencyTargetMs),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
@@ -273,13 +456,27 @@ fun AppRoutingSection(
                                 rowIndex = index,
                                 rowCount = appRules.size,
                                 app = app,
-                                onModeSelected = { mode -> onChangeAppMode(app.packageName, mode) }
+                                globalLowLatencyTargetMs = globalLowLatencyTargetMs,
+                                onModeSelected = { mode -> onChangeAppMode(app.packageName, mode) },
+                                onOpenLatencyEditor = { editingLatencyAppPkg = app.packageName }
                             )
                         }
                     }
                 }
             }
         }
+    }
+
+    editingApp?.let { targetApp ->
+        AppLatencyEditorSheet(
+            app = targetApp,
+            globalLowLatencyTargetMs = globalLowLatencyTargetMs,
+            telemetry = telemetry,
+            onChangeOverride = { ms, persist ->
+                onChangeAppLatencyOverride(targetApp.packageName, ms, persist)
+            },
+            onDismiss = { editingLatencyAppPkg = null }
+        )
     }
 }
 
@@ -288,7 +485,9 @@ private fun AppRuleRow(
     rowIndex: Int,
     rowCount: Int,
     app: AppRuleItem,
+    globalLowLatencyTargetMs: Int,
     onModeSelected: (AppAudioMode) -> Unit,
+    onOpenLatencyEditor: () -> Unit,
 ) {
     val rowColor = when (app.mode) {
         AppAudioMode.LOW_LATENCY -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
@@ -385,6 +584,173 @@ private fun AppRuleRow(
             selectedIndex = nonStandardModes.indexOf(app.mode).coerceAtLeast(0),
             onSelect = { idx -> onModeSelected(nonStandardModes[idx]) }
         )
+
+        if (app.mode == AppAudioMode.LOW_LATENCY) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpenLatencyEditor)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = LucideIcons.SlidersHorizontal,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = if (app.customLatencyMs != null) {
+                            stringResource(R.string.app_latency_chip_custom, app.customLatencyMs)
+                        } else {
+                            stringResource(R.string.app_latency_chip_global, globalLowLatencyTargetMs)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (app.customLatencyMs != null) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = LucideIcons.Pencil,
+                        contentDescription = stringResource(R.string.app_latency_edit_cd, app.displayName),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AppLatencyEditorSheet(
+    app: AppRuleItem,
+    globalLowLatencyTargetMs: Int,
+    telemetry: EngineTelemetry,
+    onChangeOverride: (Int?, Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val expressiveColors = LocalQuveExpressiveColorScheme.current ?: MaterialTheme.colorScheme
+    val overrideMs = app.customLatencyMs
+    val useCustom = overrideMs != null
+
+    GlassModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                AppIconBadge(packageName = app.packageName, size = 40.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = app.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = stringResource(R.string.app_latency_sheet_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            ExpressiveSegmentBar(
+                labels = listOf(
+                    stringResource(R.string.app_latency_source_global, globalLowLatencyTargetMs),
+                    stringResource(R.string.app_latency_source_custom)
+                ),
+                selectedIndex = if (useCustom) 1 else 0,
+                onSelect = { idx ->
+                    if (idx == 0) {
+                        onChangeOverride(null, true)
+                    } else {
+                        onChangeOverride(overrideMs ?: globalLowLatencyTargetMs, true)
+                    }
+                }
+            )
+
+            if (useCustom) {
+                LatencyTuningControlBlock(
+                    targetMs = overrideMs ?: globalLowLatencyTargetMs,
+                    onTargetMsChange = { ms, persist -> onChangeOverride(ms, persist) },
+                    titleText = stringResource(R.string.app_latency_custom_target_label)
+                )
+            } else {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = stringResource(R.string.app_latency_inherit_desc, globalLowLatencyTargetMs),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            if (telemetry.isRunning) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    LatencyTelemetryNote(
+                        telemetry = telemetry,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Button(
+                    onClick = onDismiss,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = expressiveColors.primary,
+                        contentColor = expressiveColors.onPrimary
+                    ),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)
+                ) {
+                    Icon(LucideIcons.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.action_done),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -392,14 +758,18 @@ private fun AppRuleRow(
 @Composable
 fun AppRoutingPickerSheet(
     initialModes: Map<String, AppAudioMode>,
+    initialLatencyOverrides: Map<String, Int>,
+    globalLowLatencyTargetMs: Int,
     onDismiss: () -> Unit,
-    onApply: (Map<String, AppAudioMode>) -> Unit,
+    onApply: (Map<String, AppAudioMode>, Map<String, Int>) -> Unit,
 ) {
     val expressiveColors = LocalQuveExpressiveColorScheme.current ?: MaterialTheme.colorScheme
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.84f).dp
 
     var candidates by remember { mutableStateOf<List<AppBypassCandidate>?>(null) }
     var draftModes by remember(initialModes) { mutableStateOf(initialModes) }
+    var draftOverrides by remember(initialLatencyOverrides) { mutableStateOf(initialLatencyOverrides) }
+    var expandedCustomPkg by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var filterTabIndex by remember { mutableIntStateOf(0) } // 0 = standard, 1 = all (+system)
 
@@ -653,8 +1023,85 @@ fun AppRoutingPickerSheet(
                                             } else {
                                                 draftModes + (app.packageName to chosen)
                                             }
+                                            if (chosen != AppAudioMode.LOW_LATENCY) {
+                                                draftOverrides = draftOverrides - app.packageName
+                                                if (expandedCustomPkg == app.packageName) {
+                                                    expandedCustomPkg = null
+                                                }
+                                            }
                                         }
                                     )
+
+                                    AnimatedVisibility(visible = mode == AppAudioMode.LOW_LATENCY) {
+                                        val overrideMs = draftOverrides[app.packageName]
+                                        val isSliderOpen = expandedCustomPkg == app.packageName
+                                        val pickerLabels = listOf(
+                                            stringResource(R.string.app_latency_picker_global, globalLowLatencyTargetMs),
+                                            "5ms",
+                                            "15ms",
+                                            "35ms",
+                                            if (overrideMs != null && overrideMs !in LATENCY_PRESET_TARGETS_MS) {
+                                                "${overrideMs}ms"
+                                            } else {
+                                                stringResource(R.string.app_latency_picker_custom)
+                                            }
+                                        )
+                                        val selectedChipIdx = when {
+                                            isSliderOpen -> 4
+                                            overrideMs == null -> 0
+                                            overrideMs == 5 -> 1
+                                            overrideMs == 15 -> 2
+                                            overrideMs == 35 -> 3
+                                            else -> 4
+                                        }
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 2.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            ExpressiveSegmentBar(
+                                                labels = pickerLabels,
+                                                selectedIndex = selectedChipIdx,
+                                                onSelect = { chipIdx ->
+                                                    when (chipIdx) {
+                                                        0 -> {
+                                                            draftOverrides = draftOverrides - app.packageName
+                                                            if (expandedCustomPkg == app.packageName) expandedCustomPkg = null
+                                                        }
+                                                        1 -> {
+                                                            draftOverrides = draftOverrides + (app.packageName to 5)
+                                                            if (expandedCustomPkg == app.packageName) expandedCustomPkg = null
+                                                        }
+                                                        2 -> {
+                                                            draftOverrides = draftOverrides + (app.packageName to 15)
+                                                            if (expandedCustomPkg == app.packageName) expandedCustomPkg = null
+                                                        }
+                                                        3 -> {
+                                                            draftOverrides = draftOverrides + (app.packageName to 35)
+                                                            if (expandedCustomPkg == app.packageName) expandedCustomPkg = null
+                                                        }
+                                                        else -> {
+                                                            if (overrideMs == null) {
+                                                                draftOverrides = draftOverrides + (app.packageName to globalLowLatencyTargetMs)
+                                                            }
+                                                            expandedCustomPkg = if (isSliderOpen) null else app.packageName
+                                                        }
+                                                    }
+                                                }
+                                            )
+                                            AnimatedVisibility(visible = isSliderOpen) {
+                                                val currentMs = overrideMs ?: globalLowLatencyTargetMs
+                                                LatencyTuningControlBlock(
+                                                    targetMs = currentMs,
+                                                    onTargetMsChange = { ms, _ ->
+                                                        draftOverrides = draftOverrides + (app.packageName to ms)
+                                                    },
+                                                    titleText = stringResource(R.string.app_latency_custom_target_label)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -672,7 +1119,7 @@ fun AppRoutingPickerSheet(
                     Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false)
                 }
                 Button(
-                    onClick = { onApply(draftModes) },
+                    onClick = { onApply(draftModes, draftOverrides) },
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = expressiveColors.primary,

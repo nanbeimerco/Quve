@@ -677,6 +677,121 @@ fun evaluateSavedPresetSelection(
     )
 }
 
+const val MIN_LATENCY_TARGET_MS = 4
+const val MAX_LATENCY_TARGET_MS = 60
+const val DEFAULT_LATENCY_TARGET_MS = 5
+val LATENCY_PRESET_TARGETS_MS = listOf(5, 15, 35)
+
+/** Clamps a user-configured buffer latency target in milliseconds to `[4, 60]`. */
+fun clampLatencyTargetMs(ms: Int): Int = ms.coerceIn(MIN_LATENCY_TARGET_MS, MAX_LATENCY_TARGET_MS)
+
+/**
+ * Derived audio loop and queue controller thresholds for a target buffer latency in milliseconds.
+ * At [targetFloorMs] = 5 ms and 48 kHz, these match the legacy low-latency constants exactly.
+ */
+data class LatencyTuningParams(
+    val targetFloorMs: Int,
+    val readBlockFrames: Int,
+    val targetFloorFrames: Long,
+    val maxFloorFrames: Long,
+    val dropStopFrames: Long,
+    val highWaterFrames: Long,
+    val trackBufferFrames: Int,
+) {
+    companion object {
+        fun fromTargetMs(targetMs: Int, sampleRate: Int = 48000): LatencyTuningParams {
+            val clamped = clampLatencyTargetMs(targetMs)
+            val framesPerMs = (sampleRate / 1000L).coerceAtLeast(1L)
+            val targetFloorFrames = clamped * framesPerMs
+            val maxFloorFrames = targetFloorFrames + 3L * framesPerMs
+            val dropStopFrames = targetFloorFrames + 17L * framesPerMs
+            val highWaterFrames = targetFloorFrames + 25L * framesPerMs
+            val trackBufferFrames = (highWaterFrames + 18L * framesPerMs).toInt()
+            val readBlockMs = when {
+                clamped <= 12 -> 4
+                clamped <= 25 -> 6
+                else -> 10
+            }
+            val readBlockFrames = (readBlockMs * framesPerMs).toInt()
+            return LatencyTuningParams(
+                targetFloorMs = clamped,
+                readBlockFrames = readBlockFrames,
+                targetFloorFrames = targetFloorFrames,
+                maxFloorFrames = maxFloorFrames,
+                dropStopFrames = dropStopFrames,
+                highWaterFrames = highWaterFrames,
+                trackBufferFrames = trackBufferFrames,
+            )
+        }
+    }
+}
+
+/**
+ * IPC payload describing global and per-UID latency targets.
+ * For [perAppTargets], a value of `0` means "inherit [globalTargetMs]" and `> 0` is a custom ms override.
+ */
+data class LatencyPolicyPayload(
+    val globalLowLatency: Boolean = false,
+    val globalTargetMs: Int = DEFAULT_LATENCY_TARGET_MS,
+    val perAppTargets: Map<Int, Int> = emptyMap(),
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("globalLowLatency", globalLowLatency)
+        put("globalTargetMs", clampLatencyTargetMs(globalTargetMs))
+        val targetsObj = JSONObject()
+        perAppTargets.entries
+            .filter { it.key > 0 }
+            .sortedBy { it.key }
+            .forEach { (uid, ms) ->
+                val normalized = if (ms <= 0) 0 else clampLatencyTargetMs(ms)
+                targetsObj.put(uid.toString(), normalized)
+            }
+        put("perAppTargets", targetsObj)
+    }
+
+    fun toJsonString(): String = toJson().toString()
+
+    companion object {
+        fun fromJsonString(json: String?): LatencyPolicyPayload {
+            if (json.isNullOrBlank()) return LatencyPolicyPayload()
+            return try {
+                val obj = JSONObject(json)
+                val globalEnabled = obj.optBoolean("globalLowLatency", false)
+                val globalTarget = clampLatencyTargetMs(
+                    obj.optInt("globalTargetMs", DEFAULT_LATENCY_TARGET_MS)
+                )
+                val targetsObj = obj.optJSONObject("perAppTargets")
+                val parsedTargets = LinkedHashMap<Int, Int>()
+                if (targetsObj != null) {
+                    val keys = targetsObj.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        val uid = key.toIntOrNull() ?: continue
+                        if (uid <= 0) continue
+                        val rawMs = targetsObj.optInt(key, 0)
+                        parsedTargets[uid] = if (rawMs <= 0) 0 else clampLatencyTargetMs(rawMs)
+                    }
+                } else {
+                    val legacyUids = obj.optJSONArray("lowLatencyUids")
+                    if (legacyUids != null) {
+                        for (i in 0 until legacyUids.length()) {
+                            val uid = legacyUids.optInt(i, -1)
+                            if (uid > 0) parsedTargets[uid] = 0
+                        }
+                    }
+                }
+                LatencyPolicyPayload(
+                    globalLowLatency = globalEnabled,
+                    globalTargetMs = globalTarget,
+                    perAppTargets = parsedTargets,
+                )
+            } catch (_: Throwable) {
+                LatencyPolicyPayload()
+            }
+        }
+    }
+}
+
 /** Per-app processing mode relative to global settings. */
 enum class AppAudioMode {
     STANDARD,
@@ -699,7 +814,8 @@ data class AppRuleItem(
     val displayName: String,
     val uid: Int?,
     val isInstalled: Boolean,
-    val mode: AppAudioMode
+    val mode: AppAudioMode,
+    val customLatencyMs: Int? = null
 )
 
 /**
@@ -884,7 +1000,9 @@ data class AutonomousDevicePolicy(
     val clientAppUid: Int = -1,
     val excludedUids: List<Int> = emptyList(),
     val globalLowLatency: Boolean = false,
+    val globalLowLatencyTargetMs: Int = DEFAULT_LATENCY_TARGET_MS,
     val lowLatencyUids: List<Int> = emptyList(),
+    val lowLatencyUidTargets: Map<Int, Int> = emptyMap(),
     val presets: List<EqPreset> = emptyList(),
     val independentPresets: List<IndependentPeqPreset> = emptyList(),
     val deviceRules: List<DeviceRoutingRule> = emptyList(),
@@ -901,7 +1019,16 @@ data class AutonomousDevicePolicy(
         put("clientAppUid", clientAppUid)
         put("excludedUids", JSONArray().apply { for (u in excludedUids) put(u) })
         put("globalLowLatency", globalLowLatency)
+        put("globalLowLatencyTargetMs", clampLatencyTargetMs(globalLowLatencyTargetMs))
         put("lowLatencyUids", JSONArray().apply { for (u in lowLatencyUids) put(u) })
+        put("lowLatencyUidTargets", JSONObject().apply {
+            lowLatencyUidTargets.entries
+                .filter { it.key > 0 }
+                .sortedBy { it.key }
+                .forEach { (uid, ms) ->
+                    put(uid.toString(), if (ms <= 0) 0 else clampLatencyTargetMs(ms))
+                }
+        })
         put("presets", JSONArray().apply { for (p in presets) put(p.toJson()) })
         put("independentPresets", JSONArray().apply { for (p in independentPresets) put(p.toJson()) })
         put("deviceRules", JSONArray().apply { for (r in deviceRules) put(r.toJson()) })
@@ -923,6 +1050,22 @@ data class AutonomousDevicePolicy(
                 if (v > 0) list.add(v)
             }
             return list
+        }
+
+        private fun parseUidTargets(obj: JSONObject?, fallbackUids: List<Int>): Map<Int, Int> {
+            if (obj == null) {
+                return fallbackUids.associateWith { 0 }
+            }
+            val map = LinkedHashMap<Int, Int>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val uid = key.toIntOrNull() ?: continue
+                if (uid <= 0) continue
+                val ms = obj.optInt(key, 0)
+                map[uid] = if (ms <= 0) 0 else clampLatencyTargetMs(ms)
+            }
+            return map
         }
 
         fun fromJsonString(json: String?): AutonomousDevicePolicy {
@@ -967,13 +1110,19 @@ data class AutonomousDevicePolicy(
             } else {
                 obj.optString("activeDeviceKey").takeIf { it.isNotEmpty() }
             }
+            val parsedLowLatUids = parseIntList(obj.optJSONArray("lowLatencyUids"))
+            val parsedUidTargets = parseUidTargets(obj.optJSONObject("lowLatencyUidTargets"), parsedLowLatUids)
 
             return AutonomousDevicePolicy(
                 enabled = true,
                 clientAppUid = obj.optInt("clientAppUid", -1),
                 excludedUids = parseIntList(obj.optJSONArray("excludedUids")),
                 globalLowLatency = obj.optBoolean("globalLowLatency", false),
-                lowLatencyUids = parseIntList(obj.optJSONArray("lowLatencyUids")),
+                globalLowLatencyTargetMs = clampLatencyTargetMs(
+                    obj.optInt("globalLowLatencyTargetMs", DEFAULT_LATENCY_TARGET_MS)
+                ),
+                lowLatencyUids = parsedLowLatUids,
+                lowLatencyUidTargets = parsedUidTargets,
                 presets = presets,
                 independentPresets = indepPresets,
                 deviceRules = rules,

@@ -35,8 +35,8 @@ class QuickSettingsTileTest {
         subShizukuPerm = "Permission needed",
         formatShootoutRound = { round -> "Shootout #$round" },
         subShootoutActive = "Shootout active",
-        subLowLatGlobal = "Global (4ms)",
-        subLowLatPerApp = "Per-App Auto",
+        formatLowLatGlobal = { ms -> "Global (${ms}ms)" },
+        formatLowLatPerApp = { ms -> if (ms != null) "Per-App (${ms}ms)" else "Per-App Auto" },
         subLowLatStandard = "Standard (10ms)",
         subSwapOn = "Reversed",
         subSwapOff = "Standard",
@@ -50,6 +50,9 @@ class QuickSettingsTileTest {
         channelSwap: Boolean = false,
         globalLowLatency: Boolean = false,
         perAppLowLatencyActive: Boolean = false,
+        globalLowLatencyTargetMs: Int = 5,
+        perAppLowLatencyTargetMs: Int? = null,
+        activeLatencyTargetMs: Int? = null,
         shootoutRound: Int? = null,
     ) = TileSnapshotInput(
         shizukuStatus = shizukuStatus,
@@ -59,6 +62,9 @@ class QuickSettingsTileTest {
         channelSwap = channelSwap,
         globalLowLatency = globalLowLatency,
         perAppLowLatencyActive = perAppLowLatencyActive,
+        globalLowLatencyTargetMs = globalLowLatencyTargetMs,
+        perAppLowLatencyTargetMs = perAppLowLatencyTargetMs,
+        activeLatencyTargetMs = activeLatencyTargetMs,
         shootoutRound = shootoutRound,
     )
 
@@ -155,18 +161,35 @@ class QuickSettingsTileTest {
     @Test
     fun lowLatencyTile_resolvesGlobalPerAppAndStandardModes() {
         val globalOn = resolveLowLatencyTileSpec(
-            baseInput(globalLowLatency = true, perAppLowLatencyActive = true),
+            baseInput(
+                globalLowLatency = true,
+                perAppLowLatencyActive = true,
+                globalLowLatencyTargetMs = 15,
+                activeLatencyTargetMs = 15,
+            ),
             strings,
         )
         assertEquals(TileAvailabilityState.ACTIVE, globalOn.state)
-        assertEquals("Global (4ms)", globalOn.subtitle)
+        assertEquals("Global (15ms)", globalOn.subtitle)
 
         val perAppAuto = resolveLowLatencyTileSpec(
-            baseInput(globalLowLatency = false, perAppLowLatencyActive = true),
+            baseInput(
+                globalLowLatency = false,
+                perAppLowLatencyActive = true,
+                perAppLowLatencyTargetMs = 8,
+                activeLatencyTargetMs = 8,
+            ),
             strings,
         )
         assertEquals(TileAvailabilityState.INACTIVE, perAppAuto.state)
-        assertEquals("Per-App Auto", perAppAuto.subtitle)
+        assertEquals("Per-App (8ms)", perAppAuto.subtitle)
+
+        val perAppFallback = resolveLowLatencyTileSpec(
+            baseInput(globalLowLatency = false, perAppLowLatencyActive = true),
+            strings,
+        )
+        assertEquals(TileAvailabilityState.INACTIVE, perAppFallback.state)
+        assertEquals("Per-App Auto", perAppFallback.subtitle)
 
         val perAppWhilePaused = resolveLowLatencyTileSpec(
             baseInput(
@@ -261,6 +284,7 @@ class QuickSettingsTileTest {
         assertNotEquals(fp1, TileSyncFingerprint.from(baseUi.copy(selectedIndependentPresetId = indep.id), shootoutIdle, QuveLanguage.SYSTEM))
         assertNotEquals(fp1, TileSyncFingerprint.from(baseUi.copy(channelSwap = true), shootoutIdle, QuveLanguage.SYSTEM))
         assertNotEquals(fp1, TileSyncFingerprint.from(baseUi.copy(globalLowLatency = true), shootoutIdle, QuveLanguage.SYSTEM))
+        assertNotEquals(fp1, TileSyncFingerprint.from(baseUi.copy(globalLowLatencyTargetMs = 20), shootoutIdle, QuveLanguage.SYSTEM))
         assertNotEquals(fp1, TileSyncFingerprint.from(baseUi.copy(pausedByDeviceRule = true), shootoutIdle, QuveLanguage.SYSTEM))
         assertNotEquals(
             fp1,

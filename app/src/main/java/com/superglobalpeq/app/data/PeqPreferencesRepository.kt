@@ -4,6 +4,7 @@ import android.content.Context
 import com.superglobalpeq.app.R
 import com.superglobalpeq.app.dsp.DefaultPresets
 import com.superglobalpeq.app.model.AppAudioMode
+import com.superglobalpeq.app.model.DEFAULT_LATENCY_TARGET_MS
 import com.superglobalpeq.app.model.DeviceCategory
 import com.superglobalpeq.app.model.DeviceIndependentRuleAction
 import com.superglobalpeq.app.model.DeviceRoutingRule
@@ -12,6 +13,7 @@ import com.superglobalpeq.app.model.EqPreset
 import com.superglobalpeq.app.model.IndependentPeqBaseline
 import com.superglobalpeq.app.model.IndependentPeqPreset
 import com.superglobalpeq.app.model.SwapPosition
+import com.superglobalpeq.app.model.clampLatencyTargetMs
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -31,7 +33,9 @@ class PeqPreferencesRepository(context: Context) {
         val deviceRules: List<DeviceRoutingRule>,
         val bypassedPackages: Set<String>,
         val globalLowLatency: Boolean = false,
+        val globalLowLatencyTargetMs: Int = DEFAULT_LATENCY_TARGET_MS,
         val appAudioModes: Map<String, AppAudioMode> = emptyMap(),
+        val appLatencyOverridesMs: Map<String, Int> = emptyMap(),
         val backgroundPersistenceEnabled: Boolean = false,
         val masterPowerOn: Boolean = false
     )
@@ -143,6 +147,9 @@ class PeqPreferencesRepository(context: Context) {
         }
 
         val globalLowLatency = prefs.getBoolean(KEY_GLOBAL_LOW_LATENCY, false)
+        val globalLowLatencyTargetMs = clampLatencyTargetMs(
+            prefs.getInt(KEY_GLOBAL_LOW_LATENCY_TARGET_MS, DEFAULT_LATENCY_TARGET_MS)
+        )
         val appAudioModes = if (prefs.contains(KEY_APP_AUDIO_MODES)) {
             parseAppAudioModesJson(prefs.getString(KEY_APP_AUDIO_MODES, null))
         } else {
@@ -153,6 +160,10 @@ class PeqPreferencesRepository(context: Context) {
             }
             migrated
         }
+        val appLatencyOverridesMs = normalizeAppLatencyOverrides(
+            overrides = parseAppLatencyOverridesJson(prefs.getString(KEY_APP_LATENCY_OVERRIDES, null)),
+            modes = appAudioModes
+        )
         val bypassedPackages = appAudioModes
             .filterValues { it == AppAudioMode.BYPASS }
             .keys
@@ -170,7 +181,9 @@ class PeqPreferencesRepository(context: Context) {
             deviceRules = rules,
             bypassedPackages = bypassedPackages,
             globalLowLatency = globalLowLatency,
+            globalLowLatencyTargetMs = globalLowLatencyTargetMs,
             appAudioModes = appAudioModes,
+            appLatencyOverridesMs = appLatencyOverridesMs,
             backgroundPersistenceEnabled = backgroundPersistenceEnabled,
             masterPowerOn = masterPowerOn
         )
@@ -225,6 +238,12 @@ class PeqPreferencesRepository(context: Context) {
             .apply()
     }
 
+    fun saveGlobalLowLatencyTargetMs(targetMs: Int) {
+        prefs.edit()
+            .putInt(KEY_GLOBAL_LOW_LATENCY_TARGET_MS, clampLatencyTargetMs(targetMs))
+            .apply()
+    }
+
     fun saveBackgroundPersistenceEnabled(enabled: Boolean) {
         prefs.edit()
             .putBoolean(KEY_BACKGROUND_PERSISTENCE, enabled)
@@ -243,6 +262,13 @@ class PeqPreferencesRepository(context: Context) {
         prefs.edit()
             .putString(KEY_APP_AUDIO_MODES, serializeAppAudioModesJson(normalized))
             .putString(KEY_BYPASSED_PACKAGES, serializeBypassedPackagesJson(bypassed))
+            .apply()
+    }
+
+    fun saveAppLatencyOverrides(overrides: Map<String, Int>, modes: Map<String, AppAudioMode>) {
+        val normalized = normalizeAppLatencyOverrides(overrides, modes)
+        prefs.edit()
+            .putString(KEY_APP_LATENCY_OVERRIDES, serializeAppLatencyOverridesJson(normalized))
             .apply()
     }
 
@@ -303,7 +329,9 @@ class PeqPreferencesRepository(context: Context) {
         private const val KEY_DEVICE_RULES = "device_rules_v1"
         private const val KEY_BYPASSED_PACKAGES = "bypassed_packages_v1"
         private const val KEY_GLOBAL_LOW_LATENCY = "global_low_latency_v1"
+        private const val KEY_GLOBAL_LOW_LATENCY_TARGET_MS = "global_low_latency_target_ms_v1"
         private const val KEY_APP_AUDIO_MODES = "app_audio_modes_v1"
+        private const val KEY_APP_LATENCY_OVERRIDES = "app_latency_overrides_v1"
         private const val KEY_BACKGROUND_PERSISTENCE = "background_persistence_v1"
         private const val KEY_MASTER_POWER_ON = "master_power_on_v1"
         private const val KEY_REMOVED_BUILTIN_IG955_V1 = "migrated_removed_builtin_ig955_v1"
@@ -471,6 +499,57 @@ class PeqPreferencesRepository(context: Context) {
                 out
             } catch (_: Throwable) {
                 emptySet()
+            }
+        }
+
+        fun normalizeAppLatencyOverrides(
+            overrides: Map<String, Int>,
+            modes: Map<String, AppAudioMode>
+        ): Map<String, Int> {
+            val out = LinkedHashMap<String, Int>()
+            overrides.entries
+                .mapNotNull { (rawPkg, rawMs) ->
+                    val pkg = rawPkg.trim()
+                    if (pkg.isEmpty() || modes[pkg] != AppAudioMode.LOW_LATENCY) {
+                        null
+                    } else {
+                        pkg to clampLatencyTargetMs(rawMs)
+                    }
+                }
+                .sortedBy { it.first }
+                .forEach { (pkg, ms) -> out[pkg] = ms }
+            return out
+        }
+
+        fun serializeAppLatencyOverridesJson(overrides: Map<String, Int>): String {
+            val obj = JSONObject()
+            overrides.entries
+                .filter { it.key.trim().isNotEmpty() }
+                .sortedBy { it.key.trim() }
+                .forEach { (pkg, ms) ->
+                    obj.put(pkg.trim(), clampLatencyTargetMs(ms))
+                }
+            return obj.toString()
+        }
+
+        fun parseAppLatencyOverridesJson(json: String?): Map<String, Int> {
+            if (json.isNullOrBlank()) return emptyMap()
+            return try {
+                val obj = JSONObject(json)
+                val out = LinkedHashMap<String, Int>()
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val rawKey = keys.next()
+                    val pkg = rawKey.trim()
+                    if (pkg.isEmpty()) continue
+                    val rawMs = obj.optInt(rawKey, -1)
+                    if (rawMs > 0) {
+                        out[pkg] = clampLatencyTargetMs(rawMs)
+                    }
+                }
+                out
+            } catch (_: Throwable) {
+                emptyMap()
             }
         }
     }

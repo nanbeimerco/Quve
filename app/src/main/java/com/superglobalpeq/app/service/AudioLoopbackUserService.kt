@@ -28,9 +28,13 @@ import com.superglobalpeq.app.dsp.ShootoutProcessor
 import com.superglobalpeq.app.dsp.StereoPeqProcessor
 import com.superglobalpeq.app.model.ActiveDspConfig
 import com.superglobalpeq.app.model.AutonomousDevicePolicy
+import com.superglobalpeq.app.model.DEFAULT_LATENCY_TARGET_MS
 import com.superglobalpeq.app.model.EqPreset
 import com.superglobalpeq.app.model.IndependentPeqPreset
+import com.superglobalpeq.app.model.LatencyPolicyPayload
+import com.superglobalpeq.app.model.LatencyTuningParams
 import com.superglobalpeq.app.model.ShootoutRoundConfig
+import com.superglobalpeq.app.model.clampLatencyTargetMs
 import com.superglobalpeq.app.model.mergeExcludedUids
 import com.superglobalpeq.app.model.resolveDeviceRoutingOutcome
 import org.json.JSONArray
@@ -103,6 +107,43 @@ internal fun normalizeUserExcludedUids(
 }
 
 /**
+ * Resolves the active buffer latency target in ms, or `null` for Standard (no trimming) mode.
+ * Per-app rules override the global setting (even when larger than [globalTargetMs]).
+ */
+internal fun resolveEffectiveLatencyTargetMs(
+    globalEnabled: Boolean,
+    globalTargetMs: Int,
+    perAppTargetMs: Int?
+): Int? {
+    if (perAppTargetMs != null) {
+        return clampLatencyTargetMs(perAppTargetMs)
+    }
+    return if (globalEnabled) clampLatencyTargetMs(globalTargetMs) else null
+}
+
+/**
+ * Given currently active playback UIDs and [uidTargets] (`0` = inherit [globalTargetMs]),
+ * picks the tightest (minimum) target ms across all matching active apps, or `null` if none match.
+ */
+internal fun selectMinPerAppTargetMs(
+    activeUids: Iterable<Int>,
+    uidTargets: Map<Int, Int>,
+    globalTargetMs: Int
+): Int? {
+    if (uidTargets.isEmpty()) return null
+    val resolvedGlobal = clampLatencyTargetMs(globalTargetMs)
+    var minTarget: Int? = null
+    for (uid in activeUids) {
+        val raw = uidTargets[uid] ?: continue
+        val resolved = if (raw <= 0) resolvedGlobal else clampLatencyTargetMs(raw)
+        if (minTarget == null || resolved < minTarget) {
+            minTarget = resolved
+        }
+    }
+    return minTarget
+}
+
+/**
  * Runs inside Shizuku's UID 2000 (com.android.shell) process via UserService.
  * Uses ROUTE_FLAG_LOOP_BACK (without RENDER) + RULE_MATCH_UID exclusion on UID 2000
  * to intercept system media/game audio without MediaProjection or double playback,
@@ -118,9 +159,8 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
         private const val AUDIO_MANAGER_SUCCESS = 0
         private const val SAMPLE_RATE = 48000
         private const val BLOCK_SHORTS_STANDARD = 480 * 2 // 10 ms @ 48 kHz stereo PCM_16BIT
-        private const val BLOCK_SHORTS_LOW_LATENCY = 192 * 2 // 4 ms @ 48 kHz (matches FastMixer HAL burst)
-        // Kept > DEFAULT_HIGH_WATER_FRAMES (1440) so LatencyQueueController sheds excess before track.write blocks.
-        private const val LOW_LATENCY_TRACK_BUFFER_FRAMES = 2304 // 48 ms @ 48 kHz (12 * 192)
+        // Capacity >= 128 ms @ 48 kHz so setBufferSizeInFrames can span 4..60 ms targets (+headroom).
+        private const val MAX_TRACK_BUFFER_FRAMES = 6144
         private const val PER_APP_HOLD_OFF_MS = 1200L
         private const val PLAYER_STATE_STARTED = 2
         private const val SIGNAL_SIGTERM = 15
@@ -217,10 +257,13 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
     private var globalLowLatencyEnabled: Boolean = false
 
     @Volatile
-    private var lowLatencyUidSet: Set<Int> = emptySet()
+    private var globalLowLatencyTargetMs: Int = DEFAULT_LATENCY_TARGET_MS
 
     @Volatile
-    private var perAppLowLatencyActive: Boolean = false
+    private var lowLatencyUidTargets: Map<Int, Int> = emptyMap()
+
+    @Volatile
+    private var perAppLowLatencyTargetMs: Int? = null
 
     @Volatile
     private var perAppHoldOffUntilMs: Long = 0L
@@ -394,8 +437,7 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
     override fun startLoopback(
         clientAppUid: Int,
         excludedUids: IntArray?,
-        globalLowLatency: Boolean,
-        lowLatencyUids: IntArray?,
+        latencyPolicyJson: String,
         dspConfigJson: String
     ): Boolean {
         synchronized(stateLock) {
@@ -406,11 +448,11 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
                 lastError = "${t.javaClass.simpleName}: ${t.message}"
                 return false
             }
+            val parsedPolicy = LatencyPolicyPayload.fromJsonString(latencyPolicyJson)
             return startLoopbackLocked(
                 clientAppUid = clientAppUid,
                 excludedUids = excludedUids,
-                globalLowLatency = globalLowLatency,
-                lowLatencyUids = lowLatencyUids,
+                latencyPolicy = parsedPolicy,
                 parsedConfig = parsedConfig
             )
         }
@@ -419,8 +461,7 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
     private fun startLoopbackLocked(
         clientAppUid: Int,
         excludedUids: IntArray?,
-        globalLowLatency: Boolean,
-        lowLatencyUids: IntArray?,
+        latencyPolicy: LatencyPolicyPayload,
         parsedConfig: ActiveDspConfig
     ): Boolean {
         savedClientAppUid = clientAppUid
@@ -438,9 +479,10 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
         inRmsDbfs = -120.0
         outPeakDbfs = -120.0
         outRmsDbfs = -120.0
-        globalLowLatencyEnabled = globalLowLatency
-        lowLatencyUidSet = lowLatencyUids?.toHashSet() ?: emptySet()
-        perAppLowLatencyActive = false
+        globalLowLatencyEnabled = latencyPolicy.globalLowLatency
+        globalLowLatencyTargetMs = clampLatencyTargetMs(latencyPolicy.globalTargetMs)
+        lowLatencyUidTargets = latencyPolicy.perAppTargets
+        perAppLowLatencyTargetMs = null
         perAppHoldOffUntilMs = 0L
 
         return try {
@@ -530,12 +572,16 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
                     stopInternal()
                     return false
                 }
-                val initialLowLatency = isLowLatencyActive()
-                applyTrackBufferSizeForMode(track, initialLowLatency)
+                val initialTargetMs = currentEffectiveTargetMs()
+                val initialParams = initialTargetMs?.let { LatencyTuningParams.fromTargetMs(it, SAMPLE_RATE) }
+                if (initialParams != null) {
+                    queueController.updateTuning(initialParams)
+                }
+                applyTrackBufferSizeForTarget(track, initialParams)
                 activeTrack = track
 
                 loopRunning.set(true)
-                val t = Thread({ runAudioLoop(record, track, initialLowLatency) }, "peq-audio-loop")
+                val t = Thread({ runAudioLoop(record, track, initialTargetMs) }, "peq-audio-loop")
                 workerThread = t
                 t.start()
                 Log.i(TAG, "Loopback engine started cleanly (uid=$myUid, userExcluded=$excludedUidCount)")
@@ -607,7 +653,7 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
             AudioFormat.CHANNEL_OUT_STEREO,
             AudioFormat.ENCODING_PCM_16BIT
         )
-        val outBufBytes = maxOf(minOutBuf, BLOCK_SHORTS_STANDARD * 2 * 4)
+        val outBufBytes = maxOf(minOutBuf, MAX_TRACK_BUFFER_FRAMES * 2 * 2)
         val builder = AudioTrack.Builder()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             builder.setContext(ctx)
@@ -632,21 +678,29 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
             .build()
     }
 
-    private fun isLowLatencyActive(): Boolean = globalLowLatencyEnabled || perAppLowLatencyActive
+    private fun currentEffectiveTargetMs(): Int? =
+        resolveEffectiveLatencyTargetMs(
+            globalEnabled = globalLowLatencyEnabled,
+            globalTargetMs = globalLowLatencyTargetMs,
+            perAppTargetMs = perAppLowLatencyTargetMs
+        )
 
-    private fun applyTrackBufferSizeForMode(track: AudioTrack, lowLatency: Boolean) {
+    private fun applyTrackBufferSizeForTarget(track: AudioTrack, params: LatencyTuningParams?) {
         try {
             val capacity = track.bufferCapacityInFrames
-            val desired = if (lowLatency) {
-                minOf(capacity, LOW_LATENCY_TRACK_BUFFER_FRAMES).coerceAtLeast(BLOCK_SHORTS_LOW_LATENCY / 2)
+            val desired = if (params != null) {
+                minOf(capacity, params.trackBufferFrames).coerceAtLeast(params.readBlockFrames)
             } else {
                 capacity
             }
             val actual = track.setBufferSizeInFrames(desired)
             currentTrackBufferFrames = if (actual > 0) actual else desired
-            Log.i(TAG, "AudioTrack buffer size updated: lowLatency=$lowLatency, desired=$desired, actual=$actual, cap=$capacity")
+            Log.i(
+                TAG,
+                "AudioTrack buffer size updated: targetMs=${params?.targetFloorMs}, desired=$desired, actual=$actual, cap=$capacity"
+            )
         } catch (t: Throwable) {
-            Log.w(TAG, "setBufferSizeInFrames failed (lowLatency=$lowLatency)", t)
+            Log.w(TAG, "setBufferSizeInFrames failed (targetMs=${params?.targetFloorMs})", t)
         }
     }
 
@@ -690,14 +744,14 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
 
     private fun recomputePerAppLowLatency(configs: List<AudioPlaybackConfiguration>) {
         synchronized(playbackLock) {
-            val targetUids = lowLatencyUidSet
-            if (targetUids.isEmpty()) {
-                perAppLowLatencyActive = false
+            val targetMap = lowLatencyUidTargets
+            if (targetMap.isEmpty()) {
+                perAppLowLatencyTargetMs = null
                 perAppHoldOffUntilMs = 0L
                 return
             }
 
-            var matchedActive = false
+            val activeMatchingUids = ArrayList<Int>(4)
             for (config in configs) {
                 val usage = config.audioAttributes?.usage ?: continue
                 if (usage != AudioAttributes.USAGE_MEDIA &&
@@ -707,39 +761,46 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
                     continue
                 }
                 val uid = runCatching { playbackGetClientUidMethod?.invoke(config) as? Int }.getOrNull() ?: -1
-                if (uid !in targetUids) continue
+                if (uid !in targetMap) continue
 
                 val isAct = runCatching { playbackIsActiveMethod?.invoke(config) as? Boolean }.getOrNull() == true
                 val state = runCatching { playbackGetPlayerStateMethod?.invoke(config) as? Int }.getOrNull()
                 if (isAct || state == PLAYER_STATE_STARTED) {
-                    matchedActive = true
-                    break
+                    activeMatchingUids.add(uid)
                 }
             }
 
-            if (matchedActive) {
-                perAppLowLatencyActive = true
+            val matchedTargetMs = selectMinPerAppTargetMs(
+                activeUids = activeMatchingUids,
+                uidTargets = targetMap,
+                globalTargetMs = globalLowLatencyTargetMs
+            )
+
+            if (matchedTargetMs != null) {
+                perAppLowLatencyTargetMs = matchedTargetMs
                 perAppHoldOffUntilMs = 0L
-            } else if (perAppLowLatencyActive) {
+            } else if (perAppLowLatencyTargetMs != null) {
                 val nowMs = SystemClock.elapsedRealtime()
                 if (perAppHoldOffUntilMs == 0L) {
                     perAppHoldOffUntilMs = nowMs + PER_APP_HOLD_OFF_MS
                 } else if (nowMs >= perAppHoldOffUntilMs) {
-                    perAppLowLatencyActive = false
+                    perAppLowLatencyTargetMs = null
                     perAppHoldOffUntilMs = 0L
                 }
             }
         }
     }
 
-    private fun runAudioLoop(record: AudioRecord, track: AudioTrack, initialLowLatency: Boolean) {
+    private fun runAudioLoop(record: AudioRecord, track: AudioTrack, initialTargetMs: Int?) {
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             record.startRecording()
             track.play()
 
             val buf = ShortArray(BLOCK_SHORTS_STANDARD)
-            var appliedLowLatency = initialLowLatency
+            var appliedTargetMs: Int? = initialTargetMs
+            var activeParams: LatencyTuningParams? =
+                initialTargetMs?.let { LatencyTuningParams.fromTargetMs(it, SAMPLE_RATE) }
             var framesWritten = 0L
             var lastMeterNs = System.nanoTime()
             var winInPeak = 0
@@ -750,13 +811,19 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
             var shootoutLogTicks = 0
 
             while (loopRunning.get()) {
-                val lowLatencyNow = isLowLatencyActive()
-                if (lowLatencyNow != appliedLowLatency) {
-                    applyTrackBufferSizeForMode(track, lowLatencyNow)
-                    appliedLowLatency = lowLatencyNow
+                val targetMsNow = currentEffectiveTargetMs()
+                if (targetMsNow != appliedTargetMs) {
+                    val nextParams = targetMsNow?.let { LatencyTuningParams.fromTargetMs(it, SAMPLE_RATE) }
+                    if (nextParams != null) {
+                        queueController.updateTuning(nextParams)
+                    }
+                    applyTrackBufferSizeForTarget(track, nextParams)
+                    appliedTargetMs = targetMsNow
+                    activeParams = nextParams
                 }
 
-                val targetShorts = if (lowLatencyNow) BLOCK_SHORTS_LOW_LATENCY else BLOCK_SHORTS_STANDARD
+                val targetShorts = activeParams?.let { (it.readBlockFrames * 2).coerceAtMost(buf.size) }
+                    ?: BLOCK_SHORTS_STANDARD
                 val read = record.read(buf, 0, targetShorts)
                 if (read < 0) {
                     if (loopRunning.get()) {
@@ -789,7 +856,7 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
                     pcm16 = buf,
                     sampleCount = read,
                     queuedFrames = queuedFrames,
-                    lowLatencyActive = lowLatencyNow
+                    lowLatencyActive = (targetMsNow != null)
                 )
 
                 if (decision == LatencyQueueController.Decision.DROP_SILENCE ||
@@ -833,7 +900,7 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
                         shootoutLogTicks = 0
                         Log.d(TAG, "Shootout round=${shootoutProcessor.currentRoundId} matchErrorDb=${shootoutProcessor.matchErrorDb}")
                     }
-                    if (lowLatencyUidSet.isNotEmpty() || perAppLowLatencyActive) {
+                    if (lowLatencyUidTargets.isNotEmpty() || perAppLowLatencyTargetMs != null) {
                         refreshPerAppLowLatencyFromManager()
                     }
                 }
@@ -863,10 +930,12 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
         }
     }
 
-    override fun updateLatencyPolicy(globalLowLatency: Boolean, lowLatencyUids: IntArray?) {
+    override fun updateLatencyPolicy(latencyPolicyJson: String) {
+        val parsed = LatencyPolicyPayload.fromJsonString(latencyPolicyJson)
         synchronized(playbackLock) {
-            globalLowLatencyEnabled = globalLowLatency
-            lowLatencyUidSet = lowLatencyUids?.toHashSet() ?: emptySet()
+            globalLowLatencyEnabled = parsed.globalLowLatency
+            globalLowLatencyTargetMs = clampLatencyTargetMs(parsed.globalTargetMs)
+            lowLatencyUidTargets = parsed.perAppTargets
             perAppHoldOffUntilMs = 0L
             refreshPerAppLowLatencyFromManager()
         }
@@ -882,7 +951,7 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
         loopRunning.set(false)
         excludedUidCount = 0
         activeUserExcludedUids = IntArray(0)
-        perAppLowLatencyActive = false
+        perAppLowLatencyTargetMs = null
         perAppHoldOffUntilMs = 0L
         lastQueuedFrames = 0L
         currentTrackBufferFrames = 0
@@ -1069,7 +1138,12 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
             savedRawExcludedUids = policy.excludedUids.toIntArray()
             synchronized(playbackLock) {
                 globalLowLatencyEnabled = policy.globalLowLatency
-                lowLatencyUidSet = policy.lowLatencyUids.toHashSet()
+                globalLowLatencyTargetMs = clampLatencyTargetMs(policy.globalLowLatencyTargetMs)
+                lowLatencyUidTargets = if (policy.lowLatencyUidTargets.isNotEmpty()) {
+                    policy.lowLatencyUidTargets
+                } else {
+                    policy.lowLatencyUids.associateWith { 0 }
+                }
             }
 
             autonomousPolicy = policy
@@ -1222,11 +1296,15 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
             if (loopRunning.get()) {
                 processor.updateConfig(config)
             } else if (savedClientAppUid > 0) {
+                val policyPayload = LatencyPolicyPayload(
+                    globalLowLatency = globalLowLatencyEnabled,
+                    globalTargetMs = globalLowLatencyTargetMs,
+                    perAppTargets = lowLatencyUidTargets
+                )
                 startLoopbackLocked(
                     clientAppUid = savedClientAppUid,
                     excludedUids = savedRawExcludedUids,
-                    globalLowLatency = globalLowLatencyEnabled,
-                    lowLatencyUids = lowLatencyUidSet.toIntArray(),
+                    latencyPolicy = policyPayload,
                     parsedConfig = config
                 )
             }
@@ -1243,9 +1321,14 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
             put("userExcludedUids", JSONArray().apply {
                 for (u in activeUserExcludedUids) put(u)
             })
+            val effectiveTarget = currentEffectiveTargetMs()
+            val perAppTarget = perAppLowLatencyTargetMs
             put("globalLowLatency", globalLowLatencyEnabled)
-            put("lowLatencyActive", isLowLatencyActive())
-            put("perAppLowLatencyActive", perAppLowLatencyActive)
+            put("globalLowLatencyTargetMs", globalLowLatencyTargetMs)
+            put("activeLatencyTargetMs", effectiveTarget ?: JSONObject.NULL)
+            put("perAppLowLatencyTargetMs", perAppTarget ?: JSONObject.NULL)
+            put("lowLatencyActive", effectiveTarget != null)
+            put("perAppLowLatencyActive", perAppTarget != null)
             put("lowLatencyDroppedBlocks", lowLatencyDroppedBlocks.get())
             put("queuedFrames", lastQueuedFrames)
             put("trackBufferFrames", currentTrackBufferFrames)

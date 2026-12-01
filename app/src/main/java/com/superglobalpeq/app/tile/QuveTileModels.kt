@@ -1,6 +1,7 @@
 package com.superglobalpeq.app.tile
 
 import com.superglobalpeq.app.data.QuveLanguage
+import com.superglobalpeq.app.model.DEFAULT_LATENCY_TARGET_MS
 import com.superglobalpeq.app.service.AppUiState
 import com.superglobalpeq.app.service.ShizukuStatus
 import com.superglobalpeq.app.service.ShootoutUiState
@@ -33,6 +34,9 @@ data class TileSnapshotInput(
     val channelSwap: Boolean,
     val globalLowLatency: Boolean,
     val perAppLowLatencyActive: Boolean,
+    val globalLowLatencyTargetMs: Int = DEFAULT_LATENCY_TARGET_MS,
+    val perAppLowLatencyTargetMs: Int? = null,
+    val activeLatencyTargetMs: Int? = null,
     val shootoutRound: Int? = null,
 )
 
@@ -47,8 +51,8 @@ data class TileStrings(
     val subShizukuPerm: String,
     val formatShootoutRound: (Int) -> String,
     val subShootoutActive: String,
-    val subLowLatGlobal: String,
-    val subLowLatPerApp: String,
+    val formatLowLatGlobal: (Int) -> String,
+    val formatLowLatPerApp: (Int?) -> String,
     val subLowLatStandard: String,
     val subSwapOn: String,
     val subSwapOff: String,
@@ -119,9 +123,13 @@ fun resolveLowLatencyTileSpec(
         input.perAppLowLatencyActive
     val (state, subtitle) = when {
         input.globalLowLatency ->
-            TileAvailabilityState.ACTIVE to strings.subLowLatGlobal
+            TileAvailabilityState.ACTIVE to strings.formatLowLatGlobal(
+                input.activeLatencyTargetMs ?: input.globalLowLatencyTargetMs
+            )
         perAppLive ->
-            TileAvailabilityState.INACTIVE to strings.subLowLatPerApp
+            TileAvailabilityState.INACTIVE to strings.formatLowLatPerApp(
+                input.perAppLowLatencyTargetMs ?: input.activeLatencyTargetMs
+            )
         else ->
             TileAvailabilityState.INACTIVE to strings.subLowLatStandard
     }
@@ -181,7 +189,10 @@ data class TileSyncFingerprint(
     val activeIndependentName: String?,
     val channelSwap: Boolean,
     val globalLowLatency: Boolean,
+    val globalLowLatencyTargetMs: Int,
     val perAppLowLatencyActive: Boolean,
+    val perAppLowLatencyTargetMs: Int?,
+    val activeLatencyTargetMs: Int?,
     val shootoutRound: Int?,
     val language: QuveLanguage,
 ) {
@@ -199,7 +210,10 @@ data class TileSyncFingerprint(
             activeIndependentName = uiState.activeIndependentPreset?.name,
             channelSwap = uiState.channelSwap,
             globalLowLatency = uiState.globalLowLatency,
+            globalLowLatencyTargetMs = uiState.globalLowLatencyTargetMs,
             perAppLowLatencyActive = uiState.telemetry.perAppLowLatencyActive,
+            perAppLowLatencyTargetMs = uiState.telemetry.perAppLowLatencyTargetMs,
+            activeLatencyTargetMs = uiState.telemetry.activeLatencyTargetMs,
             shootoutRound = shootoutState.running?.round,
             language = language,
         )

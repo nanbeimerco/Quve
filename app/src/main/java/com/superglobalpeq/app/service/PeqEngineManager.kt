@@ -30,6 +30,9 @@ import com.superglobalpeq.app.model.AppBypassCandidate
 import com.superglobalpeq.app.model.AppRuleItem
 import com.superglobalpeq.app.model.AutonomousDevicePolicy
 import com.superglobalpeq.app.model.BundleSelectionEvaluation
+import com.superglobalpeq.app.model.DEFAULT_LATENCY_TARGET_MS
+import com.superglobalpeq.app.model.LatencyPolicyPayload
+import com.superglobalpeq.app.model.clampLatencyTargetMs
 import com.superglobalpeq.app.model.clampPreampDb
 import com.superglobalpeq.app.model.BundleSelectionOutcome
 import com.superglobalpeq.app.model.DeviceCategory
@@ -107,6 +110,9 @@ data class EngineTelemetry(
     val framesProcessed: Long = 0L,
     val excludedUidCount: Int = 0,
     val globalLowLatency: Boolean = false,
+    val globalLowLatencyTargetMs: Int = DEFAULT_LATENCY_TARGET_MS,
+    val activeLatencyTargetMs: Int? = null,
+    val perAppLowLatencyTargetMs: Int? = null,
     val lowLatencyActive: Boolean = false,
     val perAppLowLatencyActive: Boolean = false,
     val lowLatencyDroppedBlocks: Long = 0L,
@@ -137,7 +143,9 @@ data class AppUiState(
     val activeDevice: OutputDeviceSnapshot? = null,
     val deviceRules: List<DeviceRoutingRule> = emptyList(),
     val globalLowLatency: Boolean = false,
+    val globalLowLatencyTargetMs: Int = DEFAULT_LATENCY_TARGET_MS,
     val appAudioModes: Map<String, AppAudioMode> = emptyMap(),
+    val appLatencyOverridesMs: Map<String, Int> = emptyMap(),
     val bypassedPackages: Set<String> = emptySet(),
     val appRules: List<AppRuleItem> = emptyList(),
     val backgroundPersistenceEnabled: Boolean = false,
@@ -221,7 +229,7 @@ internal fun shouldRestartLoopback(
 object PeqEngineManager {
     private const val TAG = "PeqEngineManager"
     private const val SHIZUKU_REQ_CODE = 2001
-    private const val USER_SERVICE_PROTOCOL_VERSION = 9
+    private const val USER_SERVICE_PROTOCOL_VERSION = 10
     private const val SHELL_PACKAGE = "com.android.shell"
     private const val DRAFT_INDEPENDENT_ID = "__draft_lr__"
 
@@ -259,6 +267,8 @@ object PeqEngineManager {
     private val syncScheduled = AtomicBoolean(false)
     private val configUpdateDirty = AtomicBoolean(false)
     private val configUpdateScheduled = AtomicBoolean(false)
+    private val latencyPolicyDirty = AtomicBoolean(false)
+    private val latencyPolicyScheduled = AtomicBoolean(false)
     private var meterJob: Job? = null
     private var bindWatchdogJob: Job? = null
     private var lastAutoAppliedKey: String? = null
@@ -369,6 +379,8 @@ object PeqEngineManager {
     private fun resetTelemetryState(prev: EngineTelemetry, error: String?): EngineTelemetry =
         prev.copy(
             isRunning = false,
+            activeLatencyTargetMs = null,
+            perAppLowLatencyTargetMs = null,
             lowLatencyActive = false,
             perAppLowLatencyActive = false,
             queuedFrames = 0L,
@@ -417,9 +429,11 @@ object PeqEngineManager {
                 swapPosition = persisted.swapPosition,
                 deviceRules = persisted.deviceRules,
                 globalLowLatency = persisted.globalLowLatency,
+                globalLowLatencyTargetMs = persisted.globalLowLatencyTargetMs,
                 appAudioModes = persisted.appAudioModes,
+                appLatencyOverridesMs = persisted.appLatencyOverridesMs,
                 bypassedPackages = persisted.bypassedPackages,
-                appRules = resolveAppRuleItems(persisted.appAudioModes),
+                appRules = resolveAppRuleItems(persisted.appAudioModes, persisted.appLatencyOverridesMs),
                 backgroundPersistenceEnabled = persisted.backgroundPersistenceEnabled,
                 frequencyCurves = curves,
                 trackEqSettings = persistedTrackEq.settings,
@@ -574,7 +588,7 @@ object PeqEngineManager {
             if (changedPkg !in modes) return
             val isBypassed = modes[changedPkg] == AppAudioMode.BYPASS
             _uiState.update {
-                it.copy(appRules = resolveAppRuleItems(it.appAudioModes))
+                it.copy(appRules = resolveAppRuleItems(it.appAudioModes, it.appLatencyOverridesMs))
             }
             if (_uiState.value.masterPowerOn && !_uiState.value.pausedByDeviceRule) {
                 syncEngineWithState(restartLoopback = isBypassed)
@@ -788,6 +802,16 @@ object PeqEngineManager {
         try {
             val obj = JSONObject(svc.statusJson)
             val err = if (obj.isNull("error")) null else obj.optString("error").takeIf { it.isNotEmpty() }
+            val activeTargetMs = if (obj.isNull("activeLatencyTargetMs")) {
+                null
+            } else {
+                obj.optInt("activeLatencyTargetMs", -1).takeIf { it > 0 }
+            }
+            val perAppTargetMs = if (obj.isNull("perAppLowLatencyTargetMs")) {
+                null
+            } else {
+                obj.optInt("perAppLowLatencyTargetMs", -1).takeIf { it > 0 }
+            }
             val telemetry = EngineTelemetry(
                 isRunning = obj.optBoolean("running", false),
                 uid = obj.optInt("uid", -1),
@@ -795,6 +819,11 @@ object PeqEngineManager {
                 framesProcessed = obj.optLong("framesProcessed", 0L),
                 excludedUidCount = obj.optInt("excludedUidCount", 0),
                 globalLowLatency = obj.optBoolean("globalLowLatency", false),
+                globalLowLatencyTargetMs = clampLatencyTargetMs(
+                    obj.optInt("globalLowLatencyTargetMs", DEFAULT_LATENCY_TARGET_MS)
+                ),
+                activeLatencyTargetMs = activeTargetMs,
+                perAppLowLatencyTargetMs = perAppTargetMs,
                 lowLatencyActive = obj.optBoolean("lowLatencyActive", false),
                 perAppLowLatencyActive = obj.optBoolean("perAppLowLatencyActive", false),
                 lowLatencyDroppedBlocks = obj.optLong("lowLatencyDroppedBlocks", 0L),
@@ -1053,7 +1082,11 @@ object PeqEngineManager {
             "$commonName + L/R: ${indep.name}"
         } ?: commonName
         val swapLabel = if (state.channelSwap) " | L⇄R Swap ON" else ""
-        val latencyLabel = if (state.globalLowLatency) " | ${localizedStr(R.string.low_latency_short_label)}" else ""
+        val latencyLabel = if (state.globalLowLatency) {
+            " | ${localizedStr(R.string.low_latency_short_label)} ${state.globalLowLatencyTargetMs}ms"
+        } else {
+            ""
+        }
         return localizedStr(R.string.notif_running_title, titlePreset) to
             "$deviceLabel$swapLabel$latencyLabel"
     }
@@ -1133,13 +1166,16 @@ object PeqEngineManager {
             return AutonomousDevicePolicy(enabled = false).toJsonString()
         }
         val excludedUids = resolveUidsForMode(state.appAudioModes, AppAudioMode.BYPASS).toList()
-        val lowLatencyUids = resolveUidsForMode(state.appAudioModes, AppAudioMode.LOW_LATENCY).toList()
+        val lowLatencyUidTargets = resolveLowLatencyUidTargets(state.appAudioModes, state.appLatencyOverridesMs)
+        val lowLatencyUids = lowLatencyUidTargets.keys.toList()
         return AutonomousDevicePolicy(
             enabled = true,
             clientAppUid = Process.myUid(),
             excludedUids = excludedUids,
             globalLowLatency = state.globalLowLatency,
+            globalLowLatencyTargetMs = state.globalLowLatencyTargetMs,
             lowLatencyUids = lowLatencyUids,
+            lowLatencyUidTargets = lowLatencyUidTargets,
             presets = state.presets,
             independentPresets = state.independentPresets,
             deviceRules = state.deviceRules,
@@ -1306,7 +1342,7 @@ object PeqEngineManager {
                 val remoteUid = statusObj.optInt("uid", -1)
                 val remoteExcludedUids = parseJsonIntArray(statusObj.optJSONArray("userExcludedUids"))
                 val desiredExcludedUids = resolveUidsForMode(state.appAudioModes, AppAudioMode.BYPASS)
-                val lowLatencyUids = resolveUidsForMode(state.appAudioModes, AppAudioMode.LOW_LATENCY)
+                val latencyPolicyJson = buildLatencyPolicyPayload(state).toJsonString()
                 if (
                     shouldRestartLoopback(
                         runningNow = runningNow,
@@ -1320,8 +1356,7 @@ object PeqEngineManager {
                     svc.startLoopback(
                         Process.myUid(),
                         desiredExcludedUids,
-                        state.globalLowLatency,
-                        lowLatencyUids,
+                        latencyPolicyJson,
                         config.toJsonString()
                     )
                     withContext(Dispatchers.Main.immediate) {
@@ -1329,7 +1364,7 @@ object PeqEngineManager {
                     }
                 } else {
                     svc.updateDspConfig(config.toJsonString())
-                    svc.updateLatencyPolicy(state.globalLowLatency, lowLatencyUids)
+                    svc.updateLatencyPolicy(latencyPolicyJson)
                 }
                 pollTelemetryFromService(svc)
             } else {
@@ -1386,11 +1421,37 @@ object PeqEngineManager {
         }
     }
 
+    private fun pushLatencyPolicyOnly() {
+        latencyPolicyDirty.set(true)
+        if (!latencyPolicyScheduled.compareAndSet(false, true)) return
+        scope.launch(ipcDispatcher) {
+            latencyPolicyScheduled.set(false)
+            if (!latencyPolicyDirty.getAndSet(false)) return@launch
+            val state = _uiState.value
+            val svc = remoteService ?: return@launch
+            if (!state.masterPowerOn) return@launch
+            try {
+                if (!state.pausedByDeviceRule) {
+                    svc.updateLatencyPolicy(buildLatencyPolicyPayload(state).toJsonString())
+                }
+                if (state.backgroundPersistenceEnabled &&
+                    !reconcileRemoteStatePending.get() &&
+                    state.liveTrackEqPreview == null
+                ) {
+                    svc.updateAutoDevicePolicy(buildAutoDevicePolicyJson(state))
+                }
+                pollTelemetryFromService(svc)
+            } catch (t: Throwable) {
+                handleRemoteServiceError(t, svc)
+            }
+        }
+    }
+
     fun onAppLocaleChanged() {
         if (!initialized.get()) return
         deviceMonitor.refreshDevices()
         val state = _uiState.value
-        _uiState.update { it.copy(appRules = resolveAppRuleItems(it.appAudioModes)) }
+        _uiState.update { it.copy(appRules = resolveAppRuleItems(it.appAudioModes, it.appLatencyOverridesMs)) }
         if (state.masterPowerOn) {
             syncEngineWithState(restartLoopback = false)
         }
@@ -1449,7 +1510,57 @@ object PeqEngineManager {
         syncEngineWithState(restartLoopback = false)
     }
 
-    fun setAppAudioModes(modes: Map<String, AppAudioMode>) {
+    fun setGlobalLowLatencyTargetMs(targetMs: Int, persist: Boolean = true) {
+        val clamped = clampLatencyTargetMs(targetMs)
+        val prev = _uiState.value.globalLowLatencyTargetMs
+        if (persist) {
+            repo.saveGlobalLowLatencyTargetMs(clamped)
+        }
+        if (clamped == prev) return
+        _uiState.update {
+            it.copy(globalLowLatencyTargetMs = clamped)
+        }
+        updateForegroundRunningNotification()
+        pushLatencyPolicyOnly()
+    }
+
+    fun setAppLatencyOverrideMs(packageName: String, targetMs: Int?, persist: Boolean = true) {
+        val trimmed = packageName.trim()
+        if (trimmed.isEmpty()) return
+        val state = _uiState.value
+        val nextModes = state.appAudioModes.toMutableMap()
+        if (nextModes[trimmed] != AppAudioMode.LOW_LATENCY) {
+            nextModes[trimmed] = AppAudioMode.LOW_LATENCY
+        }
+        val nextOverrides = state.appLatencyOverridesMs.toMutableMap()
+        if (targetMs == null) {
+            nextOverrides.remove(trimmed)
+        } else {
+            nextOverrides[trimmed] = clampLatencyTargetMs(targetMs)
+        }
+        val cleanedModes = PeqPreferencesRepository.normalizeAppAudioModes(nextModes)
+        val cleanedOverrides = PeqPreferencesRepository.normalizeAppLatencyOverrides(nextOverrides, cleanedModes)
+        if (persist) {
+            repo.saveAppAudioModes(cleanedModes)
+            repo.saveAppLatencyOverrides(cleanedOverrides, cleanedModes)
+        }
+        if (cleanedModes == state.appAudioModes && cleanedOverrides == state.appLatencyOverridesMs) return
+
+        val items = resolveAppRuleItems(cleanedModes, cleanedOverrides)
+        _uiState.update {
+            it.copy(
+                appAudioModes = cleanedModes,
+                appLatencyOverridesMs = cleanedOverrides,
+                appRules = items
+            )
+        }
+        pushLatencyPolicyOnly()
+    }
+
+    fun setAppAudioModes(
+        modes: Map<String, AppAudioMode>,
+        latencyOverrides: Map<String, Int> = _uiState.value.appLatencyOverridesMs
+    ) {
         val selfPkg = appContext.packageName
         val cleaned = PeqPreferencesRepository.normalizeAppAudioModes(
             modes.filterKeys { pkg ->
@@ -1457,15 +1568,18 @@ object PeqEngineManager {
                 trimmed.isNotEmpty() && trimmed != selfPkg && trimmed != SHELL_PACKAGE
             }
         )
+        val cleanedOverrides = PeqPreferencesRepository.normalizeAppLatencyOverrides(latencyOverrides, cleaned)
         val oldModes = _uiState.value.appAudioModes
-        if (cleaned == oldModes) return
+        val oldOverrides = _uiState.value.appLatencyOverridesMs
+        if (cleaned == oldModes && cleanedOverrides == oldOverrides) return
 
         val oldBypassed = oldModes.filterValues { it == AppAudioMode.BYPASS }.keys
         val newBypassed = cleaned.filterValues { it == AppAudioMode.BYPASS }.keys
         val bypassChanged = oldBypassed != newBypassed
 
         repo.saveAppAudioModes(cleaned)
-        val items = resolveAppRuleItems(cleaned)
+        repo.saveAppLatencyOverrides(cleanedOverrides, cleaned)
+        val items = resolveAppRuleItems(cleaned, cleanedOverrides)
         val banner = if (cleaned.isEmpty()) {
             localizedStr(R.string.banner_app_rules_cleared)
         } else {
@@ -1474,6 +1588,7 @@ object PeqEngineManager {
         _uiState.update {
             it.copy(
                 appAudioModes = cleaned,
+                appLatencyOverridesMs = cleanedOverrides,
                 bypassedPackages = newBypassed,
                 appRules = items,
                 statusBanner = banner
@@ -1484,16 +1599,54 @@ object PeqEngineManager {
 
     fun setAppAudioMode(packageName: String, mode: AppAudioMode) {
         val next = _uiState.value.appAudioModes.toMutableMap()
+        val nextOverrides = _uiState.value.appLatencyOverridesMs.toMutableMap()
         if (mode == AppAudioMode.STANDARD) {
             next.remove(packageName)
+            nextOverrides.remove(packageName)
         } else {
             next[packageName] = mode
+            if (mode != AppAudioMode.LOW_LATENCY) {
+                nextOverrides.remove(packageName)
+            }
         }
-        setAppAudioModes(next)
+        setAppAudioModes(next, nextOverrides)
     }
 
     fun clearAppAudioModes() {
-        setAppAudioModes(emptyMap())
+        setAppAudioModes(emptyMap(), emptyMap())
+    }
+
+    private fun buildLatencyPolicyPayload(state: AppUiState): LatencyPolicyPayload = LatencyPolicyPayload(
+        globalLowLatency = state.globalLowLatency,
+        globalTargetMs = state.globalLowLatencyTargetMs,
+        perAppTargets = resolveLowLatencyUidTargets(state.appAudioModes, state.appLatencyOverridesMs)
+    )
+
+    private fun resolveLowLatencyUidTargets(
+        modes: Map<String, AppAudioMode>,
+        overrides: Map<String, Int>
+    ): Map<Int, Int> {
+        val lowLatPackages = modes.filterValues { it == AppAudioMode.LOW_LATENCY }.keys
+        if (lowLatPackages.isEmpty()) return emptyMap()
+        val pm = appContext.packageManager
+        val selfUid = Process.myUid()
+        val result = LinkedHashMap<Int, Int>(lowLatPackages.size)
+        for (pkg in lowLatPackages) {
+            if (pkg == appContext.packageName || pkg == SHELL_PACKAGE) continue
+            try {
+                val uid = pm.getPackageUid(pkg, PackageManager.PackageInfoFlags.of(0L))
+                if (uid > 0 && uid != selfUid) {
+                    val customMs = overrides[pkg]?.let { clampLatencyTargetMs(it) } ?: 0
+                    val existing = result[uid]
+                    // Shared UID apps: keep tightest (explicit lower ms overrides inherit 0).
+                    if (existing == null || (customMs > 0 && (existing == 0 || customMs < existing))) {
+                        result[uid] = customMs
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return result
     }
 
     private fun resolveUidsForMode(modes: Map<String, AppAudioMode>, targetMode: AppAudioMode): IntArray {
@@ -1515,12 +1668,16 @@ object PeqEngineManager {
         return uids.toIntArray()
     }
 
-    private fun resolveAppRuleItems(modes: Map<String, AppAudioMode>): List<AppRuleItem> {
+    private fun resolveAppRuleItems(
+        modes: Map<String, AppAudioMode>,
+        overrides: Map<String, Int>
+    ): List<AppRuleItem> {
         if (modes.isEmpty()) return emptyList()
         val pm = appContext.packageManager
         return modes.entries.asSequence()
             .filter { it.value != AppAudioMode.STANDARD }
             .map { (pkg, mode) ->
+                val customMs = if (mode == AppAudioMode.LOW_LATENCY) overrides[pkg] else null
                 try {
                     val info = pm.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0L))
                     val label = pm.getApplicationLabel(info).toString().trim().ifEmpty { pkg }
@@ -1529,7 +1686,8 @@ object PeqEngineManager {
                         displayName = label,
                         uid = info.uid,
                         isInstalled = true,
-                        mode = mode
+                        mode = mode,
+                        customLatencyMs = customMs
                     )
                 } catch (_: Throwable) {
                     AppRuleItem(
@@ -1537,7 +1695,8 @@ object PeqEngineManager {
                         displayName = pkg,
                         uid = null,
                         isInstalled = false,
-                        mode = mode
+                        mode = mode,
+                        customLatencyMs = customMs
                     )
                 }
             }

@@ -17,6 +17,8 @@ import com.superglobalpeq.app.model.DeviceSwapRuleAction
 import com.superglobalpeq.app.model.EqPreset
 import com.superglobalpeq.app.model.FilterType
 import com.superglobalpeq.app.model.IndependentPeqPreset
+import com.superglobalpeq.app.model.LatencyPolicyPayload
+import com.superglobalpeq.app.model.LatencyTuningParams
 import com.superglobalpeq.app.model.PREAMP_MAX_DB
 import com.superglobalpeq.app.model.PREAMP_MIN_DB
 import com.superglobalpeq.app.model.PREAMP_SLIDER_SPLIT_DB
@@ -24,6 +26,7 @@ import com.superglobalpeq.app.model.PREAMP_SLIDER_SPLIT_FRACTION
 import com.superglobalpeq.app.model.PeqBand
 import com.superglobalpeq.app.model.PeqChannelTarget
 import com.superglobalpeq.app.model.SwapPosition
+import com.superglobalpeq.app.model.clampLatencyTargetMs
 import com.superglobalpeq.app.model.clampPreampDb
 import com.superglobalpeq.app.model.composeEffectivePreset
 import com.superglobalpeq.app.model.evaluateSavedPresetSelection
@@ -41,7 +44,9 @@ import com.superglobalpeq.app.service.isStaleSiblingPeqServiceProcess
 import com.superglobalpeq.app.service.normalizeUserExcludedUids
 import com.superglobalpeq.app.service.parseJsonIntArray
 import com.superglobalpeq.app.service.parseProcRealUid
+import com.superglobalpeq.app.service.resolveEffectiveLatencyTargetMs
 import com.superglobalpeq.app.service.resolveUsbAudioIdentity
+import com.superglobalpeq.app.service.selectMinPerAppTargetMs
 import com.superglobalpeq.app.service.shouldRestartLoopback
 import com.superglobalpeq.app.service.userServiceTagForPersistence
 import com.superglobalpeq.app.ui.components.GraphSeries
@@ -1003,7 +1008,9 @@ class BiquadAndApoTest {
             clientAppUid = 10420,
             excludedUids = listOf(10111, 10222),
             globalLowLatency = true,
+            globalLowLatencyTargetMs = 18,
             lowLatencyUids = listOf(10333),
+            lowLatencyUidTargets = mapOf(10333 to 12),
             presets = listOf(preset),
             independentPresets = listOf(indep),
             deviceRules = listOf(rule),
@@ -1141,6 +1148,106 @@ class BiquadAndApoTest {
         )
         assertFalse(outcomeOverride.channelSwap)
         assertTrue(outcomeOverride.channelSwapChanged)
+    }
+
+    @Test
+    fun latencyTuningParamsMatchesLegacyDefaultsAndRespectsBoundaries() {
+        val legacy = LatencyTuningParams.fromTargetMs(5, 48000)
+        assertEquals(5, legacy.targetFloorMs)
+        assertEquals(192, legacy.readBlockFrames)
+        assertEquals(LatencyQueueController.DEFAULT_TARGET_FLOOR_FRAMES, legacy.targetFloorFrames)
+        assertEquals(LatencyQueueController.DEFAULT_MAX_FLOOR_FRAMES, legacy.maxFloorFrames)
+        assertEquals(LatencyQueueController.DEFAULT_DROP_STOP_FRAMES, legacy.dropStopFrames)
+        assertEquals(LatencyQueueController.DEFAULT_HIGH_WATER_FRAMES, legacy.highWaterFrames)
+        assertEquals(2304, legacy.trackBufferFrames)
+
+        val lowBound = LatencyTuningParams.fromTargetMs(1, 48000)
+        assertEquals(4, lowBound.targetFloorMs)
+        assertEquals(192, lowBound.readBlockFrames)
+        assertTrue(lowBound.targetFloorFrames < lowBound.maxFloorFrames)
+        assertTrue(lowBound.maxFloorFrames < lowBound.dropStopFrames)
+        assertTrue(lowBound.dropStopFrames < lowBound.highWaterFrames)
+        assertTrue(lowBound.highWaterFrames < lowBound.trackBufferFrames.toLong())
+
+        val highBound = LatencyTuningParams.fromTargetMs(120, 48000)
+        assertEquals(60, highBound.targetFloorMs)
+        assertEquals(480, highBound.readBlockFrames)
+        assertTrue(highBound.targetFloorFrames < highBound.maxFloorFrames)
+        assertTrue(highBound.maxFloorFrames < highBound.dropStopFrames)
+        assertTrue(highBound.dropStopFrames < highBound.highWaterFrames)
+        assertTrue(highBound.highWaterFrames < highBound.trackBufferFrames.toLong())
+        assertTrue(highBound.trackBufferFrames <= 6144)
+
+        val mid = LatencyTuningParams.fromTargetMs(15, 48000)
+        assertEquals(288, mid.readBlockFrames)
+    }
+
+    @Test
+    fun latencyQueueControllerUpdateTuningAdaptsThresholdsWithoutBreakingState() {
+        val controller = LatencyQueueController()
+        val p20 = LatencyTuningParams.fromTargetMs(20, 48000)
+        controller.updateTuning(p20)
+        assertEquals(p20.targetFloorFrames, controller.currentTargetFloorFrames)
+        assertEquals(p20.highWaterFrames, controller.currentHighWaterFrames)
+
+        val block = ShortArray(288 * 2) { 6000 }
+        // Legacy highWater (1440) would have dropped at 1600 frames; 20 ms highWater (2160) must WRITE cleanly.
+        assertEquals(
+            LatencyQueueController.Decision.WRITE,
+            controller.evaluateAndShape(block, block.size, queuedFrames = 1600L, lowLatencyActive = true)
+        )
+
+        // Above 2160 triggers smooth fade out.
+        assertEquals(
+            LatencyQueueController.Decision.WRITE_FADE_OUT,
+            controller.evaluateAndShape(block, block.size, queuedFrames = 2300L, lowLatencyActive = true)
+        )
+    }
+
+    @Test
+    fun latencyPolicyPayloadAndPerAppOverrideResolution() {
+        val payload = LatencyPolicyPayload(
+            globalLowLatency = true,
+            globalTargetMs = 15,
+            perAppTargets = mapOf(10100 to 0, 10200 to 5, 10300 to 50)
+        )
+        val restored = LatencyPolicyPayload.fromJsonString(payload.toJsonString())
+        assertEquals(payload, restored)
+
+        // Per-app override can be smaller OR larger than global target.
+        assertEquals(5, resolveEffectiveLatencyTargetMs(true, 15, selectMinPerAppTargetMs(listOf(10200), restored.perAppTargets, 15)))
+        assertEquals(50, resolveEffectiveLatencyTargetMs(true, 10, selectMinPerAppTargetMs(listOf(10300), restored.perAppTargets, 10)))
+        // Inherit (0) uses globalTargetMs even when global toggle is OFF.
+        assertEquals(15, resolveEffectiveLatencyTargetMs(false, 15, selectMinPerAppTargetMs(listOf(10100), restored.perAppTargets, 15)))
+        // Multiple active apps pick tightest (minimum) target.
+        assertEquals(5, selectMinPerAppTargetMs(listOf(10300, 10200), restored.perAppTargets, 15))
+        // No active matching app falls back to global toggle.
+        assertEquals(15, resolveEffectiveLatencyTargetMs(true, 15, null))
+        assertNull(resolveEffectiveLatencyTargetMs(false, 15, null))
+    }
+
+    @Test
+    fun appLatencyOverridesJsonRoundTripAndModeNormalization() {
+        val modes = mapOf(
+            "com.game.a" to AppAudioMode.LOW_LATENCY,
+            "com.music.b" to AppAudioMode.LOW_LATENCY,
+            "com.video.bypass" to AppAudioMode.BYPASS,
+        )
+        val rawOverrides = mapOf(
+            " com.game.a " to 2,   // clamped to 4
+            "com.music.b" to 90,   // clamped to 60
+            "com.video.bypass" to 12,
+            "com.removed.standard" to 8,
+        )
+        val normalized = PeqPreferencesRepository.normalizeAppLatencyOverrides(rawOverrides, modes)
+        assertEquals(
+            mapOf("com.game.a" to 4, "com.music.b" to 60),
+            normalized
+        )
+        val json = PeqPreferencesRepository.serializeAppLatencyOverridesJson(normalized)
+        assertEquals(normalized, PeqPreferencesRepository.parseAppLatencyOverridesJson(json))
+        assertEquals(60, clampLatencyTargetMs(100))
+        assertEquals(4, clampLatencyTargetMs(1))
     }
 
     private fun createSampleDualChannelPreset(): EqPreset =

@@ -540,9 +540,14 @@ fun MainScreen(
                                 swapPosition = uiState.swapPosition,
                                 onChannelSwapChanged = { en, pos -> PeqEngineManager.setChannelSwap(en, pos) },
                                 globalLowLatency = uiState.globalLowLatency,
+                                globalLowLatencyTargetMs = uiState.globalLowLatencyTargetMs,
                                 lowLatencyActive = uiState.telemetry.lowLatencyActive,
                                 perAppLowLatencyActive = uiState.telemetry.perAppLowLatencyActive,
+                                telemetry = uiState.telemetry,
                                 onGlobalLowLatencyChanged = { PeqEngineManager.setGlobalLowLatency(it) },
+                                onGlobalLowLatencyTargetMsChanged = { ms, persist ->
+                                    PeqEngineManager.setGlobalLowLatencyTargetMs(ms, persist)
+                                },
                                 backgroundPersistenceEnabled = uiState.backgroundPersistenceEnabled,
                                 onBackgroundPersistenceChanged = { PeqEngineManager.setBackgroundPersistenceEnabled(it) },
                                 connectedDevices = uiState.connectedDevices,
@@ -557,6 +562,9 @@ fun MainScreen(
                                 appRules = uiState.appRules,
                                 onOpenAppRulePicker = { showBypassPickerSheet = true },
                                 onChangeAppMode = { pkg, mode -> PeqEngineManager.setAppAudioMode(pkg, mode) },
+                                onChangeAppLatencyOverride = { pkg, ms, persist ->
+                                    PeqEngineManager.setAppLatencyOverrideMs(pkg, ms, persist)
+                                },
                                 onResetAppRules = { PeqEngineManager.clearAppAudioModes() },
                                 onShowMessage = { msg -> coroutineScope.launch { snackbarHostState.showSnackbar(msg) } },
                             )
@@ -672,10 +680,12 @@ fun MainScreen(
         if (showBypassPickerSheet) {
             AppRoutingPickerSheet(
                 initialModes = uiState.appAudioModes,
+                initialLatencyOverrides = uiState.appLatencyOverridesMs,
+                globalLowLatencyTargetMs = uiState.globalLowLatencyTargetMs,
                 onDismiss = { showBypassPickerSheet = false },
-                onApply = { selectedModes ->
+                onApply = { selectedModes, selectedOverrides ->
                     showBypassPickerSheet = false
-                    PeqEngineManager.setAppAudioModes(selectedModes)
+                    PeqEngineManager.setAppAudioModes(selectedModes, selectedOverrides)
                 }
             )
         }
@@ -1041,12 +1051,13 @@ private fun EngineHeroCard(
                             modifier = Modifier.weight(1f)
                         )
                         if (uiState.telemetry.lowLatencyActive) {
+                            val badgeMs = uiState.telemetry.activeLatencyTargetMs ?: uiState.globalLowLatencyTargetMs
                             Surface(
                                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
                                 shape = CircleShape
                             ) {
                                 Text(
-                                    text = stringResource(R.string.low_latency_badge),
+                                    text = stringResource(R.string.low_latency_badge_ms, badgeMs),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,

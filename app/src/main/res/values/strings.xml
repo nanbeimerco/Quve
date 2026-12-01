@@ -255,7 +255,7 @@
     <!-- Manager Banners & Service Notifications -->
     <string name="banner_shizuku_not_running">Shizuku service is not running. Start it in the Shizuku app.</string>
     <string name="banner_shizuku_bind_failed">Shizuku bind failed: %1$s</string>
-    <string name="banner_device_eq_off">%1$s connected: Auto EQ OFF (Bypassed)</string>
+    <string name="banner_device_eq_off">%1$s connected: EQ Auto-Off (Bypassed)</string>
     <string name="banner_device_auto_preset">%1$s → Auto-applied \"%2$s\"</string>
     <string name="banner_preset_selected">Selected preset \"%1$s\"</string>
     <string name="banner_bundle_selected">Applied \"%1$s\" + L/R \"%2$s\"</string>
@@ -287,28 +287,53 @@
     <string name="default_output_label">Default Output</string>
     <string name="connected_device_label">Connected Device</string>
 
-    <!-- App Bypass & Low Latency -->
-    <string name="low_latency_badge">LOW LAT</string>
-    <string name="low_latency_short_label">Low Latency</string>
-    <string name="routing_low_latency_title">Low-Latency Mode</string>
-    <string name="routing_low_latency_subtitle_on">Minimal queue buffering for games &amp; videos</string>
-    <string name="routing_low_latency_subtitle_off">Standard buffering for maximum glitch stability</string>
-    <string name="routing_low_latency_flow_global_on">Global Low Latency ON — 4 ms blocks &amp; active queue control (applies to all captured apps; Bypassed apps stay excluded)</string>
-    <string name="routing_low_latency_flow_per_app_on">Per-App Low Latency ACTIVE — Automatically engaged because a Low Latency app is playing audio</string>
-    <string name="routing_low_latency_flow_standard">Standard Mode ON — 10 ms blocks &amp; full stability buffer (apps set to Low Latency switch automatically on playback)</string>
+    <!-- App Bypass & Buffer Control -->
+    <string name="low_latency_badge">BUFFER</string>
+    <string name="low_latency_badge_ms">%1$d ms</string>
+    <string name="low_latency_badge_per_app_ms">App %1$d ms</string>
+    <string name="low_latency_short_label">Buffer</string>
+    <string name="routing_low_latency_title">Global Buffer Control</string>
+    <string name="routing_low_latency_subtitle_on">Custom buffer size for low latency or stability</string>
+    <string name="routing_low_latency_subtitle_off">Standard buffer for maximum glitch stability</string>
+    <string name="routing_low_latency_flow_global_on">Global Buffer Control ON — active queue control (applies to captured apps; Bypassed apps stay excluded)</string>
+    <string name="routing_low_latency_flow_global_on_ms">Global Buffer Control ON — %1$d ms target buffer &amp; active queue control (per-app rules override)</string>
+    <string name="routing_low_latency_flow_per_app_on">Per-App Buffer ACTIVE — Automatically engaged for an active app rule</string>
+    <string name="routing_low_latency_flow_per_app_on_ms">Per-App Buffer ACTIVE — %1$d ms target buffer engaged for the active app</string>
+    <string name="routing_low_latency_flow_standard">Standard Buffer ON — 10 ms blocks &amp; automatic stability buffer (apps with Buffer rules switch automatically)</string>
+    <string name="latency_target_label">Target Buffer</string>
+    <string name="latency_ms_value">%1$d ms</string>
+    <string name="latency_preset_minimal">Low 5ms</string>
+    <string name="latency_preset_balanced">Balanced 15ms</string>
+    <string name="latency_preset_stable">Stable 35ms</string>
+    <string name="latency_preset_custom">Custom</string>
+    <string name="latency_scale_min">4 ms (Faster)</string>
+    <string name="latency_scale_max">60 ms (More Stable)</string>
+    <string name="latency_extreme_warning">At 4–6 ms, audio dropouts may occur depending on device load or Bluetooth conditions.</string>
+    <string name="latency_telemetry_live">Live Queue %1$s ms • Buffer Cap %2$d ms • Drops %3$d</string>
+    <string name="latency_internal_buffer_note">Adjusts Quve\'s internal buffer queue. Hardware/Bluetooth latency is separate.</string>
     <string name="app_mode_standard">Standard</string>
     <string name="app_mode_bypass">Bypass</string>
-    <string name="app_mode_low_latency">Low Latency</string>
+    <string name="app_mode_low_latency">Buffer</string>
     <string name="routing_app_rules_title">Per-App Audio Mode (%1$d)</string>
-    <string name="routing_app_rules_desc">Override individual apps cleanly: Standard (default EQ), Bypass (skip Quve completely), or Low Latency (auto-switch to minimal delay when playing).</string>
-    <string name="routing_app_rules_global_hint">Global Low Latency is ON: Standard apps also run in Low Latency (Bypass apps stay excluded).</string>
-    <string name="routing_app_rules_empty">All apps are set to Standard (default). Configure specific apps as Bypass or Low Latency anytime.</string>
+    <string name="routing_app_rules_desc">Override individual apps cleanly: Standard (follow global), Bypass (skip Quve completely), or Buffer (apply global or custom ms while playing).</string>
+    <string name="routing_app_rules_global_hint">Global Buffer Control is ON (%1$d ms): Standard apps use this value, while per-app custom ms overrides it.</string>
+    <string name="routing_app_rules_empty">All apps are set to Standard (default). Configure specific apps as Bypass or Buffer anytime.</string>
+    <string name="app_latency_chip_global">Buffer: Global (%1$d ms)</string>
+    <string name="app_latency_chip_custom">Buffer: Custom %1$d ms</string>
+    <string name="app_latency_edit_cd">Adjust buffer for %1$s</string>
+    <string name="app_latency_sheet_subtitle">Per-app target buffer override</string>
+    <string name="app_latency_source_global">Follow Global (%1$dms)</string>
+    <string name="app_latency_source_custom">Custom ms</string>
+    <string name="app_latency_custom_target_label">App Target Buffer</string>
+    <string name="app_latency_inherit_desc">Follows the Global target buffer (%1$d ms) when this app plays audio, even if Global Buffer Control is OFF.</string>
+    <string name="app_latency_picker_global">Global (%1$dms)</string>
+    <string name="app_latency_picker_custom">Custom</string>
     <string name="action_select_app_rules">Configure Apps</string>
     <string name="action_reset_all_standard">Reset All</string>
     <string name="cd_reset_app_standard">Reset %1$s to Standard</string>
     <string name="app_rules_picker_title">Per-App Audio Mode</string>
-    <string name="app_rules_picker_subtitle">%1$d configured (Low Latency %2$d • Bypass %3$d)</string>
-    <string name="app_rules_picker_subtitle_hint">Standard ⇄ Low Latency applies live • Bypass restarts loopback</string>
+    <string name="app_rules_picker_subtitle">%1$d configured (Buffer %2$d • Bypass %3$d)</string>
+    <string name="app_rules_picker_subtitle_hint">Standard ⇄ Buffer applies live • Bypass restarts loopback</string>
     <string name="routing_bypass_apps_title">App Bypass (%1$d)</string>
     <string name="routing_bypass_apps_desc">Selected apps skip Quve loopback capture and play directly through Android\'s standard audio path.</string>
     <string name="routing_bypass_apps_empty">No apps bypassed. All media &amp; game audio is processed by Quve.</string>
@@ -326,8 +351,8 @@
     <string name="bypass_uid_badge">UID %1$d</string>
     <string name="bypass_not_installed">Not installed</string>
     <string name="action_apply_count">Apply (%1$d)</string>
-    <string name="banner_global_low_latency_on">Global Low-Latency mode enabled</string>
-    <string name="banner_global_low_latency_off">Global Low-Latency mode disabled</string>
+    <string name="banner_global_low_latency_on">Global Buffer Control enabled</string>
+    <string name="banner_global_low_latency_off">Global Buffer Control disabled</string>
     <string name="banner_app_rules_updated">Updated per-app audio modes (%1$d)</string>
     <string name="banner_app_rules_cleared">Reset all apps to Standard</string>
     <string name="banner_bypass_apps_updated">Updated app bypass list (%1$d)</string>
@@ -337,7 +362,7 @@
     <string name="routing_bg_persistence_title">Background EQ Keep-Alive</string>
     <string name="routing_bg_persistence_subtitle_on">Keep DSP alive &amp; switch device rules even if app is killed</string>
     <string name="routing_bg_persistence_subtitle_off">Standard lifecycle (EQ stops if OS kills the app process)</string>
-    <string name="routing_bg_persistence_desc_on">Shizuku DSP stays alive in daemon mode, autonomously monitors output device changes to apply per-device presets or Auto EQ OFF even while Quve is killed, and auto-recovers without audio dropout. Toggling while active briefly reconnects the engine.</string>
+    <string name="routing_bg_persistence_desc_on">Shizuku DSP stays alive in daemon mode, autonomously monitors output device changes to apply per-device presets or EQ Auto-Off even while Quve is killed, and auto-recovers without audio dropout. Toggling while active briefly reconnects the engine.</string>
     <string name="routing_bg_persistence_desc_off">Shizuku DSP stays bound to the Quve process so everything shuts down when killed. Turn ON if EQ stops working in the background. Toggling while active briefly reconnects the engine.</string>
     <string name="banner_background_persistence_on">Background EQ Keep-Alive enabled (reconnecting engine)</string>
     <string name="banner_background_persistence_off">Background EQ Keep-Alive disabled (reconnecting engine)</string>
@@ -415,7 +440,7 @@
     <!-- Quick Settings Tiles -->
     <string name="tile_power_label">Quve PEQ</string>
     <string name="tile_preset_label">Quve Preset</string>
-    <string name="tile_low_latency_label">Quve Low Latency</string>
+    <string name="tile_low_latency_label">Quve Buffer</string>
     <string name="tile_channel_swap_label">Quve L⇄R Swap</string>
 
     <string name="tile_sub_off">OFF</string>
@@ -424,9 +449,10 @@
     <string name="tile_sub_shizuku_perm">Permission needed</string>
     <string name="tile_sub_shootout_round">Shootout #%1$d</string>
     <string name="tile_sub_shootout_active">Shootout active</string>
-    <string name="tile_sub_low_lat_global">Global (4ms)</string>
-    <string name="tile_sub_low_lat_per_app">Per-App Auto</string>
-    <string name="tile_sub_low_lat_standard">Standard (10ms)</string>
+    <string name="tile_sub_low_lat_global">Global (%1$dms)</string>
+    <string name="tile_sub_low_lat_per_app">App Auto</string>
+    <string name="tile_sub_low_lat_per_app_ms">App (%1$dms)</string>
+    <string name="tile_sub_low_lat_standard">Standard</string>
     <string name="tile_sub_swap_on">Reversed</string>
     <string name="tile_sub_swap_off">Standard</string>
 
@@ -449,7 +475,7 @@
     <string name="qs_section_desc">Add Quve tiles to your quick settings panel with one tap. Long-press any tile to open its screen in Quve.</string>
     <string name="qs_tile_power_desc">Toggle PEQ master power ON/OFF and view active preset or device-rule status</string>
     <string name="qs_tile_preset_desc">Open a floating sheet to switch Common &amp; L/R presets without leaving your app</string>
-    <string name="qs_tile_low_latency_desc">Toggle global 4 ms Low-Latency mode live without audio interruption</string>
+    <string name="qs_tile_low_latency_desc">Toggle Global Buffer Control (low latency / custom ms) live without audio interruption</string>
     <string name="qs_tile_channel_swap_desc">Toggle L⇄R channel swap anytime without opening Quve</string>
     <string name="qs_action_add_tile">Add</string>
     <string name="qs_msg_added">Added \"%1$s\" to Quick Settings</string>
@@ -461,10 +487,10 @@
     <string name="lr_swap_switch_label">Enable L⇄R channel swap when selected</string>
     <string name="badge_lr_swap_on">L⇄R ON</string>
 
-    <!-- Track EQ (Per-Track Automatic EQ Switching) -->
+    <!-- Track EQ (Per-Track EQ Switching) -->
     <string name="presets_segment_presets">Presets</string>
     <string name="presets_segment_track_eq">Track EQ</string>
-    <string name="track_eq_title">Per-Track Auto EQ</string>
+    <string name="track_eq_title">Per-Track EQ</string>
     <string name="track_eq_desc">Automatically swap Common EQ per song for each output device while keeping your L/R calibration.</string>
     <string name="track_eq_enable_label">Enable Track EQ Auto-Switch</string>
     <string name="track_eq_enable_sub_on">Watching allowed apps and applying matching rules</string>

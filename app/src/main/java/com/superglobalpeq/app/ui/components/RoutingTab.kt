@@ -63,6 +63,7 @@ import com.superglobalpeq.app.model.IndependentPeqPreset
 import com.superglobalpeq.app.model.OutputDeviceSnapshot
 import com.superglobalpeq.app.model.SwapPosition
 import com.superglobalpeq.app.model.evaluateSavedPresetSelection
+import com.superglobalpeq.app.service.EngineTelemetry
 import com.superglobalpeq.app.service.PeqEngineManager
 import com.superglobalpeq.app.tile.QuveTileKind
 import com.superglobalpeq.app.tile.QuveTileRegistry
@@ -75,9 +76,12 @@ fun RoutingTab(
     swapPosition: SwapPosition,
     onChannelSwapChanged: (Boolean, SwapPosition) -> Unit,
     globalLowLatency: Boolean,
+    globalLowLatencyTargetMs: Int,
     lowLatencyActive: Boolean,
     perAppLowLatencyActive: Boolean,
+    telemetry: EngineTelemetry,
     onGlobalLowLatencyChanged: (Boolean) -> Unit,
+    onGlobalLowLatencyTargetMsChanged: (Int, Boolean) -> Unit,
     backgroundPersistenceEnabled: Boolean,
     onBackgroundPersistenceChanged: (Boolean) -> Unit,
     connectedDevices: List<OutputDeviceSnapshot>,
@@ -97,6 +101,7 @@ fun RoutingTab(
     appRules: List<AppRuleItem>,
     onOpenAppRulePicker: () -> Unit,
     onChangeAppMode: (String, AppAudioMode) -> Unit,
+    onChangeAppLatencyOverride: (String, Int?, Boolean) -> Unit,
     onResetAppRules: () -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -315,12 +320,18 @@ fun RoutingTab(
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
                                 if (lowLatencyActive) {
+                                    val badgeTargetMs = telemetry.activeLatencyTargetMs ?: globalLowLatencyTargetMs
+                                    val badgeText = if (perAppLowLatencyActive) {
+                                        stringResource(R.string.low_latency_badge_per_app_ms, badgeTargetMs)
+                                    } else {
+                                        stringResource(R.string.low_latency_badge_ms, badgeTargetMs)
+                                    }
                                     Surface(
                                         color = MaterialTheme.colorScheme.primary,
                                         shape = CircleShape
                                     ) {
                                         Text(
-                                            text = stringResource(R.string.low_latency_badge),
+                                            text = badgeText,
                                             color = MaterialTheme.colorScheme.onPrimary,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.ExtraBold,
@@ -353,27 +364,45 @@ fun RoutingTab(
                     )
                 }
 
+                LatencyTuningControlBlock(
+                    targetMs = globalLowLatencyTargetMs,
+                    onTargetMsChange = onGlobalLowLatencyTargetMsChanged,
+                    titleText = stringResource(R.string.latency_target_label)
+                )
+
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLowest,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    val effectiveTargetMs = telemetry.activeLatencyTargetMs ?: globalLowLatencyTargetMs
                     val latencyFlowText = when {
-                        globalLowLatency -> stringResource(R.string.routing_low_latency_flow_global_on)
-                        perAppLowLatencyActive -> stringResource(R.string.routing_low_latency_flow_per_app_on)
+                        perAppLowLatencyActive -> stringResource(
+                            R.string.routing_low_latency_flow_per_app_on_ms,
+                            telemetry.perAppLowLatencyTargetMs ?: effectiveTargetMs
+                        )
+                        globalLowLatency -> stringResource(
+                            R.string.routing_low_latency_flow_global_on_ms,
+                            effectiveTargetMs
+                        )
                         else -> stringResource(R.string.routing_low_latency_flow_standard)
                     }
-                    Text(
-                        text = latencyFlowText,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (globalLowLatency || perAppLowLatencyActive) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.padding(12.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = latencyFlowText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (globalLowLatency || perAppLowLatencyActive) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                        LatencyTelemetryNote(telemetry = telemetry)
+                    }
                 }
             }
         }
@@ -382,8 +411,11 @@ fun RoutingTab(
         AppRoutingSection(
             appRules = appRules,
             globalLowLatency = globalLowLatency,
+            globalLowLatencyTargetMs = globalLowLatencyTargetMs,
+            telemetry = telemetry,
             onOpenPicker = onOpenAppRulePicker,
             onChangeAppMode = onChangeAppMode,
+            onChangeAppLatencyOverride = onChangeAppLatencyOverride,
             onResetAll = onResetAppRules
         )
 

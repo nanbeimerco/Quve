@@ -1,5 +1,6 @@
 package com.superglobalpeq.app.service
 
+import com.superglobalpeq.app.model.LatencyTuningParams
 import kotlin.math.abs
 
 /**
@@ -11,13 +12,20 @@ import kotlin.math.abs
  */
 internal class LatencyQueueController(
     private val silencePeakThreshold: Int = DEFAULT_SILENCE_PEAK_THRESHOLD,
-    private val highWaterFrames: Long = DEFAULT_HIGH_WATER_FRAMES,
-    private val dropStopFrames: Long = DEFAULT_DROP_STOP_FRAMES,
-    private val maxFloorFrames: Long = DEFAULT_MAX_FLOOR_FRAMES,
-    private val targetFloorFrames: Long = DEFAULT_TARGET_FLOOR_FRAMES,
+    highWaterFrames: Long = DEFAULT_HIGH_WATER_FRAMES,
+    dropStopFrames: Long = DEFAULT_DROP_STOP_FRAMES,
+    maxFloorFrames: Long = DEFAULT_MAX_FLOOR_FRAMES,
+    targetFloorFrames: Long = DEFAULT_TARGET_FLOOR_FRAMES,
     private val floorWindowBlocks: Int = DEFAULT_FLOOR_WINDOW_BLOCKS,
     private val fadeFrames: Int = DEFAULT_FADE_FRAMES
 ) {
+    private var highWaterFrames: Long = highWaterFrames
+    private var dropStopFrames: Long = dropStopFrames
+    private var maxFloorFrames: Long = maxFloorFrames
+    private var targetFloorFrames: Long = targetFloorFrames
+
+    val currentTargetFloorFrames: Long get() = targetFloorFrames
+    val currentHighWaterFrames: Long get() = highWaterFrames
     enum class Decision {
         /** Write buffer untouched. */
         WRITE,
@@ -51,6 +59,26 @@ internal class LatencyQueueController(
         lastRawHeadU32 = 0L
         hasSeenHead = false
         headWrapOffset = 0L
+        resetFloorWindow()
+        trimRemainingFrames = 0L
+    }
+
+    /**
+     * Updates dynamic queue thresholds without resetting [phase] or playback-head tracking,
+     * allowing any in-progress fade-out/fade-in to complete cleanly.
+     */
+    fun updateTuning(params: LatencyTuningParams) {
+        if (highWaterFrames == params.highWaterFrames &&
+            dropStopFrames == params.dropStopFrames &&
+            maxFloorFrames == params.maxFloorFrames &&
+            targetFloorFrames == params.targetFloorFrames
+        ) {
+            return
+        }
+        highWaterFrames = params.highWaterFrames
+        dropStopFrames = params.dropStopFrames
+        maxFloorFrames = params.maxFloorFrames
+        targetFloorFrames = params.targetFloorFrames
         resetFloorWindow()
         trimRemainingFrames = 0L
     }
