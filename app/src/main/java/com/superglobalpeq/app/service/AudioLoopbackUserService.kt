@@ -168,6 +168,39 @@ internal fun planMixRules(excludedUids: IntArray, nonCapturedUsages: List<Int>):
     )
 }
 
+/** [NON_CAPTURED_USAGES] as this Android version reports them. */
+internal fun reportedNonCapturedUsages(): List<Int> =
+    NON_CAPTURED_USAGES.map { AudioAttributes.Builder().setUsage(it).build().usage }
+
+/** What stops working because more than [limit] apps are bypassed. */
+internal sealed interface BypassLimitWarning {
+    val limit: Int
+
+    /** Playback continues on the speaker after headphones disconnect. */
+    data class NoPauseOnDisconnect(override val limit: Int) : BypassLimitWarning
+
+    /** Apps beyond the limit are processed by Quve anyway. */
+    data class AppsNotBypassed(override val limit: Int) : BypassLimitWarning
+}
+
+/** Quve's own service and client UIDs, which are always excluded. */
+private const val MANDATORY_EXCLUDED_UIDS = 2
+
+/** Mirrors [planMixRules] for [bypassedUidCount] distinct user-selected UIDs. */
+internal fun bypassLimitWarning(
+    bypassedUidCount: Int,
+    nonCapturedUsages: List<Int>
+): BypassLimitWarning? {
+    val uidCapacity = MAX_CRITERIA_PER_MIX - MANDATORY_EXCLUDED_UIDS
+    val bypassLimit = uidCapacity - CAPTURED_USAGES.size
+    val pauseLimit = uidCapacity - nonCapturedUsages.distinct().size
+    return when {
+        bypassedUidCount > bypassLimit -> BypassLimitWarning.AppsNotBypassed(bypassLimit)
+        bypassedUidCount > pauseLimit -> BypassLimitWarning.NoPauseOnDisconnect(pauseLimit)
+        else -> null
+    }
+}
+
 /**
  * Resolves the active buffer latency target in ms, or `null` for Standard (no trimming) mode.
  * Per-app rules override the global setting (even when larger than [globalTargetMs]).
@@ -574,9 +607,7 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
                 )
                 val rulePlan = planMixRules(
                     excludedUids = allExcludedUids,
-                    nonCapturedUsages = NON_CAPTURED_USAGES.map {
-                        AudioAttributes.Builder().setUsage(it).build().usage
-                    }
+                    nonCapturedUsages = reportedNonCapturedUsages()
                 )
                 Log.i(
                     TAG,

@@ -38,6 +38,8 @@ Licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENS
 - **Per-App Bypass (`excludeMixRule`)**  
   Pick specific installed apps (with search and `Standard Apps` / `All (+System)` filter) whose UIDs are excluded from `AudioPolicy` capture so they play cleanly through Android's standard audio path with zero DSP or added latency.
 
+  > **Limit:** Keep this to 5 apps or fewer. Beyond that (the exact number varies by device, and Quve warns you when you exceed it), media may keep playing through the speaker after headphones disconnect. Apps beyond the 15th are not bypassed. This comes from Android's limit of 20 rules per audio mix.
+
 ### EQ Shootout
 - **Blind A/B Comparison on Any Playing App**  
   Compare 2 to 8 Common EQ presets, all using one chosen L/R EQ and a Shootout-only channel swap setting, while music keeps playing in another app. A/B assignments are randomized every round, switches are click-free crossfades, and loudness is continuously matched from the music itself.

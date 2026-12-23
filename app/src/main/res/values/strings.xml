@@ -334,6 +334,8 @@
     <string name="app_rules_picker_title">Per-App Audio Mode</string>
     <string name="app_rules_picker_subtitle">%1$d configured (Buffer %2$d • Bypass %3$d)</string>
     <string name="app_rules_picker_subtitle_hint">Standard ⇄ Buffer applies live • Bypass restarts loopback</string>
+    <string name="bypass_limit_no_pause">More than %1$d apps are bypassed. Playback may continue through the speaker after headphones disconnect.</string>
+    <string name="bypass_limit_not_bypassed">Only %1$d apps can be bypassed. EQ still applies to the rest. Playback may also continue through the speaker after headphones disconnect.</string>
     <string name="routing_bypass_apps_title">App Bypass (%1$d)</string>
     <string name="routing_bypass_apps_desc">Selected apps skip Quve loopback capture and play directly through Android\'s standard audio path.</string>
     <string name="routing_bypass_apps_empty">No apps bypassed. All media &amp; game audio is processed by Quve.</string>

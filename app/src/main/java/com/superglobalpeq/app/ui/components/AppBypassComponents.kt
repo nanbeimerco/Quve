@@ -44,6 +44,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -72,8 +73,11 @@ import com.superglobalpeq.app.model.LATENCY_PRESET_TARGETS_MS
 import com.superglobalpeq.app.model.MAX_LATENCY_TARGET_MS
 import com.superglobalpeq.app.model.MIN_LATENCY_TARGET_MS
 import com.superglobalpeq.app.model.clampLatencyTargetMs
+import com.superglobalpeq.app.service.BypassLimitWarning
 import com.superglobalpeq.app.service.EngineTelemetry
 import com.superglobalpeq.app.service.PeqEngineManager
+import com.superglobalpeq.app.service.bypassLimitWarning
+import com.superglobalpeq.app.service.reportedNonCapturedUsages
 import com.superglobalpeq.app.ui.haptics.Haptic
 import com.superglobalpeq.app.ui.haptics.rememberHaptics
 import com.superglobalpeq.app.ui.icons.LucideIcons
@@ -102,31 +106,34 @@ fun AppIconBadge(
     val context = LocalContext.current
     val px = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(32) }
     val cached = AppIconMemoryCache.get(packageName)
-    val loadedBitmap by produceState<ImageBitmap?>(initialValue = cached, packageName, px) {
-        if (value != null) return@produceState
-        val rendered = withContext(Dispatchers.IO) {
-            runCatching {
-                val drawable = context.packageManager.getApplicationIcon(packageName)
-                if (drawable is BitmapDrawable && drawable.bitmap != null) {
-                    val b = drawable.bitmap
-                    if (b.width <= px * 2 && b.height <= px * 2) {
-                        b.asImageBitmap()
+    // Rows are reused by position, so a new package must not start from the previous app's icon.
+    val loadedBitmap by key(packageName, px) {
+        produceState<ImageBitmap?>(initialValue = cached, packageName, px) {
+            if (value != null) return@produceState
+            val rendered = withContext(Dispatchers.IO) {
+                runCatching {
+                    val drawable = context.packageManager.getApplicationIcon(packageName)
+                    if (drawable is BitmapDrawable && drawable.bitmap != null) {
+                        val b = drawable.bitmap
+                        if (b.width <= px * 2 && b.height <= px * 2) {
+                            b.asImageBitmap()
+                        } else {
+                            Bitmap.createScaledBitmap(b, px, px, true).asImageBitmap()
+                        }
                     } else {
-                        Bitmap.createScaledBitmap(b, px, px, true).asImageBitmap()
+                        val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+                        val canvas = Canvas(bmp)
+                        drawable.setBounds(0, 0, px, px)
+                        drawable.draw(canvas)
+                        bmp.asImageBitmap()
                     }
-                } else {
-                    val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
-                    val canvas = Canvas(bmp)
-                    drawable.setBounds(0, 0, px, px)
-                    drawable.draw(canvas)
-                    bmp.asImageBitmap()
-                }
-            }.getOrNull()
+                }.getOrNull()
+            }
+            if (rendered != null) {
+                AppIconMemoryCache.put(packageName, rendered)
+            }
+            value = rendered
         }
-        if (rendered != null) {
-            AppIconMemoryCache.put(packageName, rendered)
-        }
-        value = rendered
     }
 
     val shape = RoundedCornerShape(10.dp)
@@ -319,6 +326,36 @@ fun LatencyTelemetryNote(
     }
 }
 
+/** Shown only while [bypassedUids] exceed what one Android audio mix can exclude. */
+@Composable
+private fun BypassLimitNotice(bypassedUids: Set<Int>) {
+    val warning = remember(bypassedUids) {
+        bypassLimitWarning(bypassedUids.size, reportedNonCapturedUsages())
+    } ?: return
+    val textRes = when (warning) {
+        is BypassLimitWarning.NoPauseOnDisconnect -> R.string.bypass_limit_no_pause
+        is BypassLimitWarning.AppsNotBypassed -> R.string.bypass_limit_not_bypassed
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(LucideIcons.ShieldAlert, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text(
+                text = stringResource(textRes, warning.limit),
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+    }
+}
+
 @Composable
 fun AppRoutingSection(
     appRules: List<AppRuleItem>,
@@ -424,6 +461,10 @@ fun AppRoutingSection(
                         }
                     }
                 }
+
+                BypassLimitNotice(
+                    appRules.filter { it.mode == AppAudioMode.BYPASS }.mapNotNullTo(HashSet()) { it.uid }
+                )
 
                 if (appRules.isEmpty()) {
                     Surface(
@@ -865,6 +906,12 @@ fun AppRoutingPickerSheet(
                     )
                 }
             }
+
+            BypassLimitNotice(
+                candidates.orEmpty()
+                    .filter { draftModes[it.packageName] == AppAudioMode.BYPASS }
+                    .mapTo(HashSet()) { it.uid }
+            )
 
             // Search bar
             OutlinedTextField(

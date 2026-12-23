@@ -47,6 +47,8 @@ import com.superglobalpeq.app.service.isStaleSiblingPeqServiceProcess
 import com.superglobalpeq.app.service.normalizeUserExcludedUids
 import com.superglobalpeq.app.service.parseJsonIntArray
 import com.superglobalpeq.app.service.parseProcRealUid
+import com.superglobalpeq.app.service.BypassLimitWarning
+import com.superglobalpeq.app.service.bypassLimitWarning
 import com.superglobalpeq.app.service.planMixRules
 import com.superglobalpeq.app.service.resolveEffectiveLatencyTargetMs
 import com.superglobalpeq.app.service.resolveUsbAudioIdentity
@@ -718,6 +720,22 @@ class BiquadAndApoTest {
             assertTrue(plan.droppedUids.isEmpty())
         }
         assertFalse(planMixRules(mandatory + IntArray(9) { 10500 + it }, mergedUsages).excludeUsages)
+    }
+
+    @Test
+    fun bypassLimitWarningMatchesPlannedMixRules() {
+        val mergedUsages = NON_CAPTURED_USAGES.map { if (it in 7..9) 5 else it }
+        for ((usages, pauseLimit) in listOf(NON_CAPTURED_USAGES to 5, mergedUsages to 8)) {
+            for (bypassed in 0..20) {
+                val plan = planMixRules(IntArray(bypassed + 2) { 10500 + it }, usages)
+                val expected = when {
+                    plan.droppedUids.isNotEmpty() -> BypassLimitWarning.AppsNotBypassed(15)
+                    !plan.excludeUsages -> BypassLimitWarning.NoPauseOnDisconnect(pauseLimit)
+                    else -> null
+                }
+                assertEquals("bypassed=$bypassed", expected, bypassLimitWarning(bypassed, usages))
+            }
+        }
     }
 
     @Test

@@ -334,6 +334,8 @@
     <string name="app_rules_picker_title">アプリ別オーディオ動作</string>
     <string name="app_rules_picker_subtitle">設定済み %1$d 件（バッファ %2$d • バイパス %3$d）</string>
     <string name="app_rules_picker_subtitle_hint">標準 ⇄ バッファは音切れなく即時反映 • バイパス変更時は再接続</string>
+    <string name="bypass_limit_no_pause">バイパスが%1$d個を超えています。イヤホンを外しても再生が止まらず、スピーカーから鳴ることがあります。</string>
+    <string name="bypass_limit_not_bypassed">バイパスできるのは%1$d個までです。超えた分のアプリにはEQがかかります。イヤホンを外しても再生が止まらないことがあります。</string>
     <string name="routing_bypass_apps_title">処理バイパスアプリ (%1$d)</string>
     <string name="routing_bypass_apps_desc">選択したアプリは Quve のループバック処理を通さず、Android 標準の音声経路で直接再生します。</string>
     <string name="routing_bypass_apps_empty">バイパス中のアプリはありません（すべてのメディア・ゲーム音声に Quve を適用）。</string>
