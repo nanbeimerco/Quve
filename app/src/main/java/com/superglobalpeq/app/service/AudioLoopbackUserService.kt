@@ -106,6 +106,68 @@ internal fun normalizeUserExcludedUids(
     return out.toIntArray().apply { sort() }
 }
 
+/** AudioPolicy.h MAX_CRITERIA_PER_MIX: the JNI layer silently drops criteria beyond this. */
+internal const val MAX_CRITERIA_PER_MIX = 20
+
+internal val CAPTURED_USAGES = listOf(
+    AudioAttributes.USAGE_MEDIA,
+    AudioAttributes.USAGE_GAME,
+    AudioAttributes.USAGE_UNKNOWN
+)
+
+/** Every other usage an app can set through the SDK. */
+@Suppress("DEPRECATION")
+internal val NON_CAPTURED_USAGES = listOf(
+    AudioAttributes.USAGE_VOICE_COMMUNICATION,
+    AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING,
+    AudioAttributes.USAGE_ALARM,
+    AudioAttributes.USAGE_NOTIFICATION,
+    AudioAttributes.USAGE_NOTIFICATION_RINGTONE,
+    AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_REQUEST,
+    AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT,
+    AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_DELAYED,
+    AudioAttributes.USAGE_NOTIFICATION_EVENT,
+    AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY,
+    AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE,
+    AudioAttributes.USAGE_ASSISTANCE_SONIFICATION,
+    AudioAttributes.USAGE_ASSISTANT
+)
+
+/**
+ * Criteria for the loopback mix. When [excludeUsages] is true, [usages] are the ones NOT captured.
+ */
+internal class MixRulePlan(
+    val excludeUsages: Boolean,
+    val usages: List<Int>,
+    val excludedUids: List<Int>,
+    val droppedUids: List<Int>
+)
+
+/**
+ * AudioService skips ACTION_AUDIO_BECOMING_NOISY and its route-switch delay while a loopback
+ * policy has a rule naming USAGE_MEDIA (AudioService.hasMediaDynamicPolicy). Excluding all other
+ * usages captures the same audio without naming it, so the OS pauses players before the speaker
+ * takes over. That costs more criteria, so when [excludedUids] would not fit we fall back to
+ * matching the captured usages, and playback then continues on the speaker after a disconnect.
+ *
+ * [nonCapturedUsages] is what AudioAttributes reports for [NON_CAPTURED_USAGES]: newer Android
+ * versions merge the deprecated notification usages, which leaves room for more UIDs.
+ * [excludedUids] must list the mandatory UIDs first: anything beyond the limit is dropped from the
+ * end instead of at random by the framework.
+ */
+internal fun planMixRules(excludedUids: IntArray, nonCapturedUsages: List<Int>): MixRulePlan {
+    val distinctUsages = nonCapturedUsages.distinct()
+    val excludeUsages = distinctUsages.size + excludedUids.size <= MAX_CRITERIA_PER_MIX
+    val usages = if (excludeUsages) distinctUsages else CAPTURED_USAGES
+    val uidCapacity = MAX_CRITERIA_PER_MIX - usages.size
+    return MixRulePlan(
+        excludeUsages = excludeUsages,
+        usages = usages,
+        excludedUids = excludedUids.take(uidCapacity),
+        droppedUids = excludedUids.drop(uidCapacity)
+    )
+}
+
 /**
  * Resolves the active buffer latency target in ms, or `null` for Standard (no trimming) mode.
  * Per-app rules override the global setting (even when larger than [globalTargetMs]).
@@ -502,19 +564,6 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
                 val audioPolicyBuilderClass = Class.forName("android.media.audiopolicy.AudioPolicy\$Builder")
 
                 val ruleBuilder = mixingRuleBuilderClass.getConstructor().newInstance()
-                val addRule = mixingRuleBuilderClass.getMethod(
-                    "addRule", AudioAttributes::class.java, Int::class.javaPrimitiveType
-                )
-                val usages = intArrayOf(
-                    AudioAttributes.USAGE_MEDIA,
-                    AudioAttributes.USAGE_GAME,
-                    AudioAttributes.USAGE_UNKNOWN
-                )
-                for (usage in usages) {
-                    val attr = AudioAttributes.Builder().setUsage(usage).build()
-                    addRule.invoke(ruleBuilder, attr, RULE_MATCH_ATTRIBUTE_USAGE)
-                }
-
                 val excludeMixRule = mixingRuleBuilderClass.getMethod(
                     "excludeMixRule", Int::class.javaPrimitiveType, Any::class.java
                 )
@@ -523,7 +572,30 @@ class AudioLoopbackUserService : IAudioLoopbackService.Stub() {
                     clientAppUid = clientAppUid,
                     extraExcludedUids = excludedUids
                 )
-                for (uid in allExcludedUids) {
+                val rulePlan = planMixRules(
+                    excludedUids = allExcludedUids,
+                    nonCapturedUsages = NON_CAPTURED_USAGES.map {
+                        AudioAttributes.Builder().setUsage(it).build().usage
+                    }
+                )
+                Log.i(
+                    TAG,
+                    "Mix rules: nativeBecomingNoisy=${rulePlan.excludeUsages} " +
+                        "usages=${rulePlan.usages.size} excludedUids=${rulePlan.excludedUids.size}"
+                )
+                if (rulePlan.droppedUids.isNotEmpty()) {
+                    Log.w(TAG, "Too many bypassed apps; not bypassing UIDs ${rulePlan.droppedUids}")
+                }
+                val usageRule = mixingRuleBuilderClass.getMethod(
+                    if (rulePlan.excludeUsages) "excludeRule" else "addRule",
+                    AudioAttributes::class.java,
+                    Int::class.javaPrimitiveType
+                )
+                for (usage in rulePlan.usages) {
+                    val attr = AudioAttributes.Builder().setUsage(usage).build()
+                    usageRule.invoke(ruleBuilder, attr, RULE_MATCH_ATTRIBUTE_USAGE)
+                }
+                for (uid in rulePlan.excludedUids) {
                     excludeMixRule.invoke(ruleBuilder, RULE_MATCH_UID, Integer.valueOf(uid))
                 }
                 val normalizedUserExcluded = normalizeUserExcludedUids(myUid, clientAppUid, excludedUids)

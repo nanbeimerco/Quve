@@ -35,8 +35,11 @@ import com.superglobalpeq.app.model.preampDbToSliderPos
 import com.superglobalpeq.app.model.resolveDeviceRoutingOutcome
 import com.superglobalpeq.app.model.sliderPosToPreampDb
 import com.superglobalpeq.app.ui.components.computeAdaptiveGraphYAxis
+import com.superglobalpeq.app.service.CAPTURED_USAGES
 import com.superglobalpeq.app.service.IAudioLoopbackService
 import com.superglobalpeq.app.service.LatencyQueueController
+import com.superglobalpeq.app.service.MAX_CRITERIA_PER_MIX
+import com.superglobalpeq.app.service.NON_CAPTURED_USAGES
 import com.superglobalpeq.app.service.UsbAudioDescriptor
 import com.superglobalpeq.app.service.classifyOutputDeviceKeyAndCategory
 import com.superglobalpeq.app.service.extractProcCmdlineProcessName
@@ -44,6 +47,7 @@ import com.superglobalpeq.app.service.isStaleSiblingPeqServiceProcess
 import com.superglobalpeq.app.service.normalizeUserExcludedUids
 import com.superglobalpeq.app.service.parseJsonIntArray
 import com.superglobalpeq.app.service.parseProcRealUid
+import com.superglobalpeq.app.service.planMixRules
 import com.superglobalpeq.app.service.resolveEffectiveLatencyTargetMs
 import com.superglobalpeq.app.service.resolveUsbAudioIdentity
 import com.superglobalpeq.app.service.selectMinPerAppTargetMs
@@ -692,6 +696,43 @@ class BiquadAndApoTest {
         )
         assertArrayEquals(intArrayOf(10111, 10300, 10550), result)
         assertArrayEquals(IntArray(0), normalizeUserExcludedUids(2000, 10420, null))
+    }
+
+    @Test
+    fun planMixRulesKeepsNativeBecomingNoisyWhileBypassedAppsFit() {
+        val mandatory = intArrayOf(2000, 10420)
+        // Newer Android versions report the three deprecated notification usages as one.
+        val mergedUsages = NON_CAPTURED_USAGES.map { if (it in 7..9) 5 else it }
+        for ((usages, bypassed) in listOf(
+            NON_CAPTURED_USAGES to 0,
+            NON_CAPTURED_USAGES to 5,
+            mergedUsages to 8
+        )) {
+            val uids = mandatory + IntArray(bypassed) { 10500 + it }
+            val plan = planMixRules(uids, usages)
+            assertTrue(plan.excludeUsages)
+            assertEquals(usages.distinct(), plan.usages)
+            // Naming any captured usage would disable the OS route-switch delay or stop capture.
+            assertTrue(plan.usages.none { it in CAPTURED_USAGES })
+            assertEquals(uids.toList(), plan.excludedUids)
+            assertTrue(plan.droppedUids.isEmpty())
+        }
+        assertFalse(planMixRules(mandatory + IntArray(9) { 10500 + it }, mergedUsages).excludeUsages)
+    }
+
+    @Test
+    fun planMixRulesFallsBackAndNeverExceedsCriteriaLimit() {
+        val mandatory = intArrayOf(2000, 10420)
+        for (bypassed in listOf(6, 15, 16, 30)) {
+            val uids = mandatory + IntArray(bypassed) { 10500 + it }
+            val plan = planMixRules(uids, NON_CAPTURED_USAGES)
+            assertFalse(plan.excludeUsages)
+            assertEquals(CAPTURED_USAGES, plan.usages)
+            assertTrue(plan.usages.size + plan.excludedUids.size <= MAX_CRITERIA_PER_MIX)
+            assertEquals(mandatory.toList(), plan.excludedUids.take(2))
+            assertEquals((bypassed - 15).coerceAtLeast(0), plan.droppedUids.size)
+            assertEquals(uids.toList(), plan.excludedUids + plan.droppedUids)
+        }
     }
 
     @Test

@@ -229,7 +229,6 @@ internal fun shouldRestartLoopback(
 object PeqEngineManager {
     private const val TAG = "PeqEngineManager"
     private const val SHIZUKU_REQ_CODE = 2001
-    private const val USER_SERVICE_PROTOCOL_VERSION = 10
     private const val SHELL_PACKAGE = "com.android.shell"
     private const val DRAFT_INDEPENDENT_ID = "__draft_lr__"
 
@@ -281,7 +280,16 @@ object PeqEngineManager {
             .tag(userServiceTagForPersistence(daemonMode))
             .processNameSuffix("peq_dsp")
             .debuggable(BuildConfig.DEBUG)
-            .version(BuildConfig.VERSION_CODE * 100 + USER_SERVICE_PROTOCOL_VERSION)
+            .version(userServiceVersion)
+    }
+
+    /**
+     * Shizuku keeps a running daemon until this value changes. The install time changes with every
+     * APK update, even when versionCode does not, so an old process never keeps running stale code.
+     */
+    private val userServiceVersion: Int by lazy {
+        val info = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
+        (info.lastUpdateTime / 1000L).toInt()
     }
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
