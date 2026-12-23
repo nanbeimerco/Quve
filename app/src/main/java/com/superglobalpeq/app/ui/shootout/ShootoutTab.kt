@@ -1,5 +1,9 @@
 package com.superglobalpeq.app.ui.shootout
 
+import com.superglobalpeq.app.model.PresetPickerEntry
+import com.superglobalpeq.app.model.presetPickerEntries
+import com.superglobalpeq.app.model.presetPickerLeadingGroupSize
+import com.superglobalpeq.app.ui.components.PresetPickerFolderLabel
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -143,6 +147,8 @@ private fun ShootoutSetupContent(appState: AppUiState, state: ShootoutUiState) {
         appState.independentPresets.forEach { add(it.id to it.name) }
         appState.draftIndependentPreset?.let { add(it.id to it.name) }
     }
+    val folderOfCommon = appState.presets.associate { it.id to it.folderId }
+    val folderOfIndependent = appState.independentPresets.associate { it.id to it.folderId }
     val selectedCommon = setup.commonIds.filter { id -> commonOptions.any { it.first == id } }
     val selectedIndependent = (setup.independentId ?: appState.activeIndependentPreset?.id)
         ?.takeIf { id -> independentOptions.any { it.first == id } }
@@ -203,12 +209,17 @@ private fun ShootoutSetupContent(appState: AppUiState, state: ShootoutUiState) {
     )
     ShootoutPresetPicker(
         title = stringResource(R.string.shootout_pick_common_title, selectedCommon.size),
-        options = commonOptions,
+        entries = presetPickerEntries(commonOptions, appState.presetFolders) { folderOfCommon[it.first] },
         selectedIds = selectedCommon,
         onSelectionChange = { ShootoutManager.updateSetup(setup.copy(commonIds = it)) },
     )
     ShootoutIndependentPicker(
-        options = independentOptions,
+        noneOption = independentOptions.first(),
+        entries = presetPickerEntries(
+            independentOptions.drop(1),
+            appState.presetFolders,
+            leadingRows = 1,
+        ) { folderOfIndependent[it.first] },
         selectedId = selectedIndependent,
         onSelect = { ShootoutManager.updateSetup(setup.copy(independentId = it)) },
     )
@@ -298,14 +309,19 @@ private fun ShootoutSetupContent(appState: AppUiState, state: ShootoutUiState) {
 @Composable
 private fun ShootoutPresetPicker(
     title: String,
-    options: List<Pair<String, String>>,
+    entries: List<PresetPickerEntry<Pair<String, String>>>,
     selectedIds: List<String>,
     onSelectionChange: (List<String>) -> Unit,
 ) {
     Column {
         ExpressiveGroupTitle(title)
         ExpressiveGroup {
-            options.forEachIndexed { index, (id, name) ->
+            entries.forEach { entry ->
+                if (entry !is PresetPickerEntry.Item) {
+                    PresetPickerFolderLabel((entry as PresetPickerEntry.Label).folder)
+                    return@forEach
+                }
+                val (id, name) = entry.item
                 val checked = id in selectedIds
                 val canToggle = checked || selectedIds.size < SHOOTOUT_MAX_CONTESTANTS
                 val toggle = {
@@ -316,8 +332,8 @@ private fun ShootoutPresetPicker(
                     modifier = Modifier
                         .fillMaxWidth()
                         .expressiveItem(
-                            index,
-                            options.size,
+                            entry.index,
+                            entry.count,
                             if (checked) {
                                 ExpressiveGroupDefaults.selectedContainerColor()
                             } else {
@@ -343,22 +359,29 @@ private fun ShootoutPresetPicker(
 
 @Composable
 private fun ShootoutIndependentPicker(
-    options: List<Pair<String, String>>,
+    noneOption: Pair<String, String>,
+    entries: List<PresetPickerEntry<Pair<String, String>>>,
     selectedId: String,
     onSelect: (String) -> Unit,
 ) {
     Column {
         ExpressiveGroupTitle(stringResource(R.string.shootout_pick_lr_title))
         ExpressiveGroup {
-            options.forEachIndexed { index, (id, name) ->
+            val none = PresetPickerEntry.Item(noneOption, 0, presetPickerLeadingGroupSize(entries, 1))
+            (listOf(none) + entries).forEach { entry ->
+                if (entry !is PresetPickerEntry.Item) {
+                    PresetPickerFolderLabel((entry as PresetPickerEntry.Label).folder)
+                    return@forEach
+                }
+                val (id, name) = entry.item
                 val selected = id == selectedId
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
                         .expressiveItem(
-                            index,
-                            options.size,
+                            entry.index,
+                            entry.count,
                             if (selected) {
                                 ExpressiveGroupDefaults.selectedContainerColor()
                             } else {

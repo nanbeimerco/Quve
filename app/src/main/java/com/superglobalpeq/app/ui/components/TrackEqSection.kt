@@ -676,7 +676,6 @@ private fun TrackRuleRowCard(
     onCopyToCurrentDevice: (OutputDeviceSnapshot) -> Unit,
     onDelete: () -> Unit
 ) {
-    var menuOpen by remember(rule.id) { mutableStateOf(false) }
     val resolvedCommon = resolveTrackRuleCommonPreset(rule, presets)
     val eqLabel = when (rule.source.type) {
         TrackEqSourceType.PRESET_REF -> resolvedCommon?.displayName()
@@ -785,36 +784,26 @@ private fun TrackRuleRowCard(
             checked = rule.enabled,
             onCheckedChange = onToggleEnabled
         )
-        Box {
-            IconButton(onClick = { menuOpen = true }) {
-                Icon(
-                    imageVector = LucideIcons.MoreVertical,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            GlassDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                if (activeDevice != null && activeDevice.deviceKey != rule.deviceKey) {
-                    GlassMenuItem(
-                        text = stringResource(R.string.track_eq_action_copy_to_current, activeDevice.displayName),
-                        icon = LucideIcons.Copy,
-                        onClick = {
-                            menuOpen = false
-                            onCopyToCurrentDevice(activeDevice)
-                        }
-                    )
-                }
+        GlassMoreButton(contentDescription = null) { close ->
+            if (activeDevice != null && activeDevice.deviceKey != rule.deviceKey) {
                 GlassMenuItem(
-                    text = stringResource(R.string.action_delete),
-                    icon = LucideIcons.Trash2,
-                    destructive = true,
+                    text = stringResource(R.string.track_eq_action_copy_to_current, activeDevice.displayName),
+                    icon = LucideIcons.Copy,
                     onClick = {
-                        menuOpen = false
-                        onDelete()
+                        close()
+                        onCopyToCurrentDevice(activeDevice)
                     }
                 )
             }
+            GlassMenuItem(
+                text = stringResource(R.string.action_delete),
+                icon = LucideIcons.Trash2,
+                destructive = true,
+                onClick = {
+                    close()
+                    onDelete()
+                }
+            )
         }
     }
 }

@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+
 package com.superglobalpeq.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
@@ -24,7 +26,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -33,6 +34,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.SegmentedListItem
+import androidx.compose.runtime.key
+import com.superglobalpeq.app.model.PresetFolder
+import com.superglobalpeq.app.model.PresetKind
+import com.superglobalpeq.app.model.PresetRef
+import com.superglobalpeq.app.model.groupByFolder
+import com.superglobalpeq.app.model.presetGroupKey
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +65,12 @@ import com.superglobalpeq.app.ui.theme.LocalQuveExpressiveColorScheme
 @Composable
 fun PresetsTab(
     presets: List<EqPreset>,
+    folders: List<PresetFolder>,
+    collapsedGroups: Set<String>,
+    libraryState: PresetLibraryUiState,
+    onToggleGroup: (PresetKind, folderId: String?) -> Unit,
+    onReorderFolder: (folderId: String, delta: Int) -> Unit,
+    onSelectFolderContents: (folderId: String) -> Unit,
     selectedPresetId: String,
     activeCommonPreset: EqPreset,
     independentPresets: List<IndependentPeqPreset>,
@@ -63,24 +78,33 @@ fun PresetsTab(
     draftIndependentPreset: IndependentPeqPreset?,
     onSelectSavedPreset: (presetId: String, applyIndependentToo: Boolean) -> Unit,
     onRevertCommonPreset: (String) -> Unit,
-    onSaveCommonAsNew: (newName: String, sourcePresetId: String, revertSourceToOriginal: Boolean, includeActiveLr: Boolean) -> Unit,
+    onOverwriteCommonPreset: (String) -> Unit,
+    onSaveCommonAsNew: (newName: String, sourcePresetId: String, revertSourceToOriginal: Boolean, includeActiveLr: Boolean, folderId: String?) -> Unit,
     onRenamePreset: (String, String) -> Unit,
     onDuplicatePreset: (String) -> Unit,
     onDeletePreset: (String) -> Unit,
     onSelectIndependentPreset: (String?) -> Unit,
     onRevertIndependentPreset: (String) -> Unit,
+    onOverwriteIndependentPreset: (String) -> Unit,
     onSaveIndependentAsNew: (newName: String, sourceIndependentId: String?, revertSourceToOriginal: Boolean, channelSwap: Boolean) -> Unit,
     onDiscardDraftIndependent: () -> Unit,
     onSetIndependentChannelSwap: (String, Boolean) -> Unit,
     onRenameIndependentPreset: (String, String) -> Unit,
     onDuplicateIndependentPreset: (String) -> Unit,
     onDeleteIndependentPreset: (String) -> Unit,
-    onImportApoFile: () -> Unit,
-    onOpenPasteApoModal: () -> Unit,
+    onImportApoFile: (folderId: String?) -> Unit,
+    onOpenPasteApoModal: (folderId: String?) -> Unit,
     onExportApoFile: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var saveAsTarget by remember { mutableStateOf<EqPreset?>(null) }
+    var overwriteTarget by remember { mutableStateOf<EqPreset?>(null) }
+    var overwriteIndepTarget by remember { mutableStateOf<IndependentPeqPreset?>(null) }
+    var saveAsFolderId by remember { mutableStateOf<String?>(null) }
+    val openSaveAs = { preset: EqPreset, folderId: String? ->
+        saveAsFolderId = folderId
+        saveAsTarget = preset
+    }
     var renameTarget by remember { mutableStateOf<EqPreset?>(null) }
     var deleteTarget by remember { mutableStateOf<EqPreset?>(null) }
     var conflictBundleTarget by remember { mutableStateOf<Pair<EqPreset, IndependentPeqPreset>?>(null) }
@@ -93,6 +117,42 @@ fun PresetsTab(
     val activeIndepForSave = selectedIndependentPresetId?.let { id ->
         independentPresets.firstOrNull { it.id == id }
     } ?: draftIndependentPreset
+
+    @Composable
+    fun FolderSection(
+        kind: PresetKind,
+        folder: PresetFolder?,
+        itemCount: Int,
+        containsActive: Boolean,
+        row: @Composable (itemIndex: Int, index: Int, count: Int) -> Unit,
+    ) {
+        PresetFolderGroupSection(
+            folder = folder,
+            itemCount = itemCount,
+            expanded = presetGroupKey(kind, folder?.id) !in collapsedGroups,
+            containsActive = containsActive,
+            selecting = libraryState.selecting,
+            onToggle = { onToggleGroup(kind, folder?.id) },
+            folderMenu = { close ->
+                if (folder != null) {
+                    PresetFolderMenuItems(
+                        folder = folder,
+                        folders = folders,
+                        onRename = { close(); libraryState.renamingFolder = folder },
+                        onSelectAll = { close(); onSelectFolderContents(folder.id) },
+                        canSelect = presets.any { it.folderId == folder.id } ||
+                            independentPresets.any { it.folderId == folder.id },
+                        onMove = { delta -> close(); onReorderFolder(folder.id, delta) },
+                        onDelete = { close(); libraryState.deletingFolder = folder },
+                    )
+                }
+            },
+            onImportFile = { onImportApoFile(folder?.id) },
+            onPasteText = { onOpenPasteApoModal(folder?.id) },
+            onSaveCurrent = { openSaveAs(activeCommonPreset, folder?.id) },
+            row = row,
+        )
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -127,9 +187,9 @@ fun PresetsTab(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
-                        onClick = onImportApoFile,
+                        onClick = { onImportApoFile(null) },
                         modifier = Modifier.weight(1f),
-                        shape = CircleShape,
+                        shapes = ButtonDefaults.shapes(),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Icon(LucideIcons.FolderInput, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -137,9 +197,9 @@ fun PresetsTab(
                         Text(stringResource(R.string.action_import_file), fontSize = 12.sp, softWrap = false, maxLines = 1)
                     }
                     FilledTonalButton(
-                        onClick = onOpenPasteApoModal,
+                        onClick = { onOpenPasteApoModal(null) },
                         modifier = Modifier.weight(1f),
-                        shape = CircleShape,
+                        shapes = ButtonDefaults.shapes(),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Icon(LucideIcons.Plus, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -155,7 +215,7 @@ fun PresetsTab(
                     OutlinedButton(
                         onClick = onExportApoFile,
                         modifier = Modifier.weight(1f),
-                        shape = CircleShape,
+                        shapes = ButtonDefaults.shapes(),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Icon(LucideIcons.FileOutput, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -163,9 +223,9 @@ fun PresetsTab(
                         Text(stringResource(R.string.action_export_apo), fontSize = 12.sp, softWrap = false, maxLines = 1)
                     }
                     OutlinedButton(
-                        onClick = { saveAsTarget = activeCommonPreset },
+                        onClick = { openSaveAs(activeCommonPreset, activeCommonPreset.folderId) },
                         modifier = Modifier.weight(1f),
-                        shape = CircleShape,
+                        shapes = ButtonDefaults.shapes(),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Icon(LucideIcons.Save, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -178,7 +238,27 @@ fun PresetsTab(
 
         // Section 1: Saved Presets (Common-only + Common & L/R Bundles)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            ExpressiveGroupTitle(text = stringResource(R.string.saved_presets_title, presets.size))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ExpressiveGroupTitle(
+                    text = stringResource(R.string.saved_presets_title, presets.size),
+                    modifier = Modifier.weight(1f)
+                )
+                FilledTonalButton(
+                    onClick = { libraryState.creatingFolder = true },
+                    shapes = ButtonDefaults.shapes(),
+                    enabled = !libraryState.selecting,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Icon(LucideIcons.FolderPlus, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.action_new_folder),
+                        style = MaterialTheme.typography.labelLarge,
+                        softWrap = false,
+                        maxLines = 1
+                    )
+                }
+            }
             Text(
                 text = stringResource(R.string.saved_presets_desc),
                 style = MaterialTheme.typography.bodySmall,
@@ -186,206 +266,175 @@ fun PresetsTab(
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
             Spacer(Modifier.height(2.dp))
-            ExpressiveGroup {
-                presets.forEachIndexed { idx, preset ->
-                    val isSelectedCommon = preset.id == selectedPresetId
-                    val linkedIndep = preset.linkedIndependentPresetId?.let { id ->
-                        independentPresets.firstOrNull { it.id == id }
-                    }
-                    val isFullBundleActive = isSelectedCommon &&
-                        (linkedIndep == null || (selectedIndependentPresetId == linkedIndep.id && draftIndependentPreset == null))
-                    val isCommonOnlyActive = isSelectedCommon && !isFullBundleActive
-                    val isModified = preset.isCommonModifiedFromBaseline
-                    val shownName = preset.displayName()
-                    var menuExpanded by remember(preset.id) { mutableStateOf(false) }
 
-                    val rowColor = when {
-                        isFullBundleActive -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f)
-                        isCommonOnlyActive -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.34f)
-                        else -> ExpressiveGroupDefaults.containerColor()
-                    }
+            val savedRow: @Composable (EqPreset, Int, Int) -> Unit = { preset, index, count ->
+                val ref = PresetRef(PresetKind.COMMON, preset.id)
+                val isSelectedCommon = preset.id == selectedPresetId
+                val linkedIndep = preset.linkedIndependentPresetId?.let { id ->
+                    independentPresets.firstOrNull { it.id == id }
+                }
+                val isFullBundleActive = isSelectedCommon &&
+                    (linkedIndep == null || (selectedIndependentPresetId == linkedIndep.id && draftIndependentPreset == null))
+                val isModified = preset.isCommonModifiedFromBaseline
 
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .expressiveItem(idx, presets.size, rowColor)
-                            .clickable {
-                                val eval = evaluateSavedPresetSelection(
-                                    chosenPreset = preset,
-                                    activeIndependentId = selectedIndependentPresetId,
-                                    hasDraftIndependent = draftIndependentPreset != null,
-                                    independentPresets = independentPresets
+                PresetListItem(
+                    index = index,
+                    count = count,
+                    title = preset.displayName(),
+                    summary = if (linkedIndep != null) {
+                        stringResource(
+                            R.string.preset_summary_linked_lr_format,
+                            preset.commonBands.count { it.enabled },
+                            preset.commonPreampDb,
+                            linkedIndep.name
+                        )
+                    } else {
+                        stringResource(
+                            R.string.preset_summary_common_format,
+                            preset.commonBands.count { it.enabled },
+                            preset.commonPreampDb
+                        )
+                    },
+                    badges = buildList {
+                        if (isModified) {
+                            add(
+                                PresetBadgeSpec(
+                                    text = "(${stringResource(R.string.preset_edited_badge)})",
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                                 )
-                                when (eval.outcome) {
-                                    BundleSelectionOutcome.APPLY_COMMON_ONLY ->
-                                        onSelectSavedPreset(preset.id, false)
-                                    BundleSelectionOutcome.AUTO_APPLY_BOTH ->
-                                        onSelectSavedPreset(preset.id, true)
-                                    BundleSelectionOutcome.PROMPT_COMMON_OR_BOTH -> {
-                                        val targetIndep = independentPresets.firstOrNull { it.id == eval.targetIndependentPresetId }
-                                        if (targetIndep != null) {
-                                            conflictBundleTarget = preset to targetIndep
+                            )
+                        }
+                        if (isSelectedCommon) {
+                            add(
+                                PresetBadgeSpec(
+                                    text = stringResource(
+                                        if (isFullBundleActive) {
+                                            R.string.preset_active_badge
                                         } else {
-                                            onSelectSavedPreset(preset.id, false)
+                                            R.string.preset_common_active_badge
                                         }
-                                    }
-                                }
-                            }
-                            .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Text(
-                                    text = shownName,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
+                                    ),
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
                                 )
-                                val savedBadges = buildList {
-                                    if (isModified) {
-                                        add(
-                                            PresetBadgeSpec(
-                                                text = "(${stringResource(R.string.preset_edited_badge)})",
-                                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            )
-                                        )
-                                    }
-                                    if (isFullBundleActive) {
-                                        add(
-                                            PresetBadgeSpec(
-                                                text = stringResource(R.string.preset_active_badge),
-                                                containerColor = MaterialTheme.colorScheme.primary,
-                                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                                            )
-                                        )
-                                    } else if (isCommonOnlyActive) {
-                                        add(
-                                            PresetBadgeSpec(
-                                                text = stringResource(R.string.preset_common_active_badge),
-                                                containerColor = MaterialTheme.colorScheme.primary,
-                                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                                            )
-                                        )
-                                    }
-                                    add(
-                                        PresetBadgeSpec(
-                                            text = stringResource(
-                                                if (linkedIndep != null) R.string.preset_type_bundle else R.string.preset_type_common
-                                            ),
-                                            containerColor = if (linkedIndep != null) {
-                                                MaterialTheme.colorScheme.tertiaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.surfaceContainerHighest
-                                            },
-                                            contentColor = if (linkedIndep != null) {
-                                                MaterialTheme.colorScheme.onTertiaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                        )
-                                    )
-                                }
-                                PresetBadgeFlowRow(badges = savedBadges)
-                                Text(
-                                    text = if (linkedIndep != null) {
-                                        stringResource(
-                                            R.string.preset_summary_linked_lr_format,
-                                            preset.commonBands.count { it.enabled },
-                                            preset.commonPreampDb,
-                                            linkedIndep.name
-                                        )
-                                    } else {
-                                        stringResource(
-                                            R.string.preset_summary_common_format,
-                                            preset.commonBands.count { it.enabled },
-                                            preset.commonPreampDb
-                                        )
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            Box {
-                                IconButton(onClick = { menuExpanded = true }) {
-                                    Icon(
-                                        imageVector = LucideIcons.MoreVertical,
-                                        contentDescription = stringResource(R.string.cd_preset_actions),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-
-                                GlassDropdownMenu(
-                                    expanded = menuExpanded,
-                                    onDismissRequest = { menuExpanded = false }
-                                ) {
-                                    if (isModified) {
-                                        GlassMenuItem(
-                                            text = stringResource(R.string.action_revert_to_imported),
-                                            icon = LucideIcons.RotateCcw,
-                                            onClick = {
-                                                menuExpanded = false
-                                                onRevertCommonPreset(preset.id)
-                                            }
-                                        )
-                                    }
-                                    GlassMenuItem(
-                                        text = stringResource(R.string.action_save_as_new),
-                                        icon = LucideIcons.Save,
-                                        onClick = {
-                                            menuExpanded = false
-                                            saveAsTarget = preset
-                                        }
-                                    )
-                                    GlassMenuItem(
-                                        text = stringResource(R.string.action_rename),
-                                        icon = LucideIcons.Pencil,
-                                        onClick = {
-                                            menuExpanded = false
-                                            renameTarget = preset
-                                        }
-                                    )
-                                    GlassMenuItem(
-                                        text = stringResource(R.string.action_duplicate),
-                                        icon = LucideIcons.Copy,
-                                        onClick = {
-                                            menuExpanded = false
-                                            onDuplicatePreset(preset.id)
-                                        }
-                                    )
-                                    GlassMenuDivider()
-                                    GlassMenuItem(
-                                        text = stringResource(R.string.action_delete),
-                                        icon = LucideIcons.Trash2,
-                                        destructive = true,
-                                        enabled = presets.size > 1,
-                                        onClick = {
-                                            menuExpanded = false
-                                            deleteTarget = preset
-                                        }
-                                    )
+                            )
+                        }
+                        add(
+                            PresetBadgeSpec(
+                                text = stringResource(
+                                    if (linkedIndep != null) R.string.preset_type_bundle else R.string.preset_type_common
+                                ),
+                                containerColor = if (linkedIndep != null) {
+                                    MaterialTheme.colorScheme.tertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                                },
+                                contentColor = if (linkedIndep != null) {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        )
+                    },
+                    active = isSelectedCommon,
+                    picked = libraryState.selection?.contains(ref),
+                    onTogglePick = { libraryState.toggle(ref) },
+                    onApply = {
+                        val eval = evaluateSavedPresetSelection(
+                            chosenPreset = preset,
+                            activeIndependentId = selectedIndependentPresetId,
+                            hasDraftIndependent = draftIndependentPreset != null,
+                            independentPresets = independentPresets
+                        )
+                        when (eval.outcome) {
+                            BundleSelectionOutcome.APPLY_COMMON_ONLY ->
+                                onSelectSavedPreset(preset.id, false)
+                            BundleSelectionOutcome.AUTO_APPLY_BOTH ->
+                                onSelectSavedPreset(preset.id, true)
+                            BundleSelectionOutcome.PROMPT_COMMON_OR_BOTH -> {
+                                val targetIndep = independentPresets.firstOrNull { it.id == eval.targetIndependentPresetId }
+                                if (targetIndep != null) {
+                                    conflictBundleTarget = preset to targetIndep
+                                } else {
+                                    onSelectSavedPreset(preset.id, false)
                                 }
                             }
                         }
-
-                        AnimatedVisibility(visible = isModified) {
-                            ModifiedInlineActionRow(
-                                onRevert = { onRevertCommonPreset(preset.id) },
-                                onSaveAsNew = { saveAsTarget = preset }
+                    },
+                    menu = { close ->
+                        if (isModified) {
+                            GlassMenuItem(
+                                text = stringResource(R.string.action_overwrite_save),
+                                icon = LucideIcons.Check,
+                                onClick = { close(); overwriteTarget = preset }
                             )
+                            GlassMenuItem(
+                                text = stringResource(R.string.action_revert_to_imported),
+                                icon = LucideIcons.RotateCcw,
+                                onClick = { close(); onRevertCommonPreset(preset.id) }
+                            )
+                        }
+                        GlassMenuItem(
+                            text = stringResource(R.string.action_save_as_new),
+                            icon = LucideIcons.Save,
+                            onClick = { close(); openSaveAs(preset, preset.folderId) }
+                        )
+                        GlassMenuItem(
+                            text = stringResource(R.string.action_rename),
+                            icon = LucideIcons.Pencil,
+                            onClick = { close(); renameTarget = preset }
+                        )
+                        GlassMenuItem(
+                            text = stringResource(R.string.action_duplicate),
+                            icon = LucideIcons.Copy,
+                            onClick = { close(); onDuplicatePreset(preset.id) }
+                        )
+                        GlassMenuItem(
+                            text = stringResource(R.string.action_move_to_folder),
+                            icon = LucideIcons.FolderMove,
+                            onClick = { close(); libraryState.moveRequest = setOf(ref) }
+                        )
+                        GlassMenuDivider()
+                        GlassMenuItem(
+                            text = stringResource(R.string.action_delete),
+                            icon = LucideIcons.Trash2,
+                            destructive = true,
+                            enabled = presets.size > 1,
+                            onClick = { close(); deleteTarget = preset }
+                        )
+                    },
+                    extra = {
+                        AnimatedVisibility(visible = isModified && !libraryState.selecting) {
+                            ModifiedInlineActionRow(
+                                onOverwrite = { overwriteTarget = preset },
+                                onRevert = { onRevertCommonPreset(preset.id) },
+                                onSaveAsNew = { openSaveAs(preset, preset.folderId) }
+                            )
+                        }
+                    }
+                )
+            }
+
+            if (folders.isEmpty()) {
+                ExpressiveGroup {
+                    presets.forEachIndexed { idx, preset ->
+                        key(preset.id) { savedRow(preset, idx, presets.size) }
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    groupByFolder(presets, folders, includeEmptyFolders = true) { it.folderId }.forEach { group ->
+                        key(group.folder?.id) {
+                            FolderSection(
+                                kind = PresetKind.COMMON,
+                                folder = group.folder,
+                                itemCount = group.items.size,
+                                containsActive = group.items.any { it.id == selectedPresetId },
+                            ) { i, index, count ->
+                                key(group.items[i].id) { savedRow(group.items[i], index, count) }
+                            }
                         }
                     }
                 }
@@ -440,7 +489,7 @@ fun PresetsTab(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 FilledTonalButton(
                                     onClick = onDiscardDraftIndependent,
-                                    shape = CircleShape,
+                                    shapes = ButtonDefaults.shapes(),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     modifier = Modifier
                                         .weight(1f)
@@ -461,7 +510,7 @@ fun PresetsTab(
                                         saveIndepFromDraft = true
                                         saveIndepAsTarget = draft
                                     },
-                                    shape = CircleShape,
+                                    shapes = ButtonDefaults.shapes(),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     modifier = Modifier
                                         .weight(1f)
@@ -484,223 +533,183 @@ fun PresetsTab(
             }
 
             Spacer(Modifier.height(2.dp))
-            val totalLrRows = independentPresets.size + 1
-            ExpressiveGroup {
-                // Row 0: Fixed "No L/R (0 dB)" clear entry
-                val isNoneActive = selectedIndependentPresetId == null && draftIndependentPreset == null
-                val noneColor = if (isNoneActive) {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
-                } else {
-                    ExpressiveGroupDefaults.containerColor()
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .expressiveItem(0, totalLrRows, noneColor)
-                        .clickable { onSelectIndependentPreset(null) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.lr_preset_none_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (isNoneActive) {
-                            PresetBadgeFlowRow(
-                                badges = listOf(
-                                    PresetBadgeSpec(
-                                        text = stringResource(R.string.preset_active_badge),
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                                    )
-                                )
-                            )
-                        }
-                        Text(
-                            text = stringResource(R.string.lr_preset_none_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                // Standalone L/R presets
-                independentPresets.forEachIndexed { idx, indep ->
-                    val isSelectedLr = selectedIndependentPresetId == indep.id && draftIndependentPreset == null
-                    val isIndepModified = indep.isModifiedFromBaseline
-                    var menuExpanded by remember(indep.id) { mutableStateOf(false) }
-
-                    val rowColor = if (isSelectedLr) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f)
-                    } else {
-                        ExpressiveGroupDefaults.containerColor()
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .expressiveItem(idx + 1, totalLrRows, rowColor)
-                            .clickable { onSelectIndependentPreset(indep.id) }
-                            .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
+            val isNoneActive = selectedIndependentPresetId == null && draftIndependentPreset == null
+            val noneRow: @Composable (Int) -> Unit = { count ->
+                SegmentedListItem(
+                    selected = isNoneActive && !libraryState.selecting,
+                    onClick = { if (!libraryState.selecting) onSelectIndependentPreset(null) },
+                    shapes = ListItemDefaults.segmentedShapes(0, count),
+                    supportingContent = {
+                        Column(
+                            modifier = Modifier.padding(top = PresetBadgeTopGap),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Text(
-                                    text = indep.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                val lrBadges = buildList {
-                                    if (isIndepModified) {
-                                        add(
-                                            PresetBadgeSpec(
-                                                text = "(${stringResource(R.string.preset_edited_badge)})",
-                                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            )
-                                        )
-                                    }
-                                    if (isSelectedLr) {
-                                        add(
-                                            PresetBadgeSpec(
-                                                text = stringResource(R.string.preset_active_badge),
-                                                containerColor = MaterialTheme.colorScheme.primary,
-                                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                                            )
-                                        )
-                                    }
-                                    if (indep.channelSwap) {
-                                        add(
-                                            PresetBadgeSpec(
-                                                text = stringResource(R.string.badge_lr_swap_on),
-                                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                                            )
-                                        )
-                                    }
-                                }
-                                PresetBadgeFlowRow(badges = lrBadges)
-                                Text(
-                                    text = stringResource(
-                                        R.string.lr_summary_format,
-                                        indep.leftBands.count { it.enabled }, indep.leftPreampDb,
-                                        indep.rightBands.count { it.enabled }, indep.rightPreampDb
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+                            if (isNoneActive) {
+                                PresetStatusPill(
+                                    text = stringResource(R.string.preset_active_badge),
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
                                 )
                             }
-
-                            Box {
-                                IconButton(onClick = { menuExpanded = true }) {
-                                    Icon(
-                                        imageVector = LucideIcons.MoreVertical,
-                                        contentDescription = stringResource(R.string.cd_preset_actions),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-
-                                GlassDropdownMenu(
-                                    expanded = menuExpanded,
-                                    onDismissRequest = { menuExpanded = false }
-                                ) {
-                                    if (isIndepModified) {
-                                        GlassMenuItem(
-                                            text = stringResource(R.string.action_revert_to_imported),
-                                            icon = LucideIcons.RotateCcw,
-                                            onClick = {
-                                                menuExpanded = false
-                                                onRevertIndependentPreset(indep.id)
-                                            }
-                                        )
-                                    }
-                                    GlassMenuItem(
-                                        text = stringResource(
-                                            if (indep.channelSwap) {
-                                                R.string.action_lr_channel_swap_turn_off
-                                            } else {
-                                                R.string.action_lr_channel_swap_turn_on
-                                            }
-                                        ),
-                                        icon = LucideIcons.ArrowLeftRight,
-                                        onClick = {
-                                            menuExpanded = false
-                                            onSetIndependentChannelSwap(indep.id, !indep.channelSwap)
-                                        }
-                                    )
-                                    GlassMenuItem(
-                                        text = stringResource(R.string.action_save_as_new),
-                                        icon = LucideIcons.Save,
-                                        onClick = {
-                                            menuExpanded = false
-                                            saveIndepFromDraft = false
-                                            saveIndepAsTarget = indep
-                                        }
-                                    )
-                                    GlassMenuItem(
-                                        text = stringResource(R.string.action_rename),
-                                        icon = LucideIcons.Pencil,
-                                        onClick = {
-                                            menuExpanded = false
-                                            renameIndepTarget = indep
-                                        }
-                                    )
-                                    GlassMenuItem(
-                                        text = stringResource(R.string.action_duplicate),
-                                        icon = LucideIcons.Copy,
-                                        onClick = {
-                                            menuExpanded = false
-                                            onDuplicateIndependentPreset(indep.id)
-                                        }
-                                    )
-                                    GlassMenuDivider()
-                                    GlassMenuItem(
-                                        text = stringResource(R.string.action_delete),
-                                        icon = LucideIcons.Trash2,
-                                        destructive = true,
-                                        onClick = {
-                                            menuExpanded = false
-                                            deleteIndepTarget = indep
-                                        }
-                                    )
-                                }
-                            }
+                            Text(
+                                text = stringResource(R.string.lr_preset_none_desc),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-
-                        AnimatedVisibility(visible = isIndepModified) {
-                            ModifiedInlineActionRow(
-                                onRevert = { onRevertIndependentPreset(indep.id) },
-                                onSaveAsNew = {
-                                    saveIndepFromDraft = false
-                                    saveIndepAsTarget = indep
+                    },
+                    colors = ListItemDefaults.segmentedColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        selectedSupportingContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                ) {
+                    Text(
+                        text = stringResource(R.string.lr_preset_none_title),
+                        style = MaterialTheme.typography.titleMediumEmphasized
+                    )
+                }
+            }
+            val lrRow: @Composable (IndependentPeqPreset, Int, Int) -> Unit = { indep, index, count ->
+                val ref = PresetRef(PresetKind.INDEPENDENT, indep.id)
+                val isSelectedLr = selectedIndependentPresetId == indep.id && draftIndependentPreset == null
+                val isIndepModified = indep.isModifiedFromBaseline
+                val saveAsNew = {
+                    saveIndepFromDraft = false
+                    saveIndepAsTarget = indep
+                }
+                PresetListItem(
+                    index = index,
+                    count = count,
+                    title = indep.name,
+                    summary = stringResource(
+                        R.string.lr_summary_format,
+                        indep.leftBands.count { it.enabled }, indep.leftPreampDb,
+                        indep.rightBands.count { it.enabled }, indep.rightPreampDb
+                    ),
+                    badges = buildList {
+                        if (isIndepModified) {
+                            add(
+                                PresetBadgeSpec(
+                                    text = "(${stringResource(R.string.preset_edited_badge)})",
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                            )
+                        }
+                        if (isSelectedLr) {
+                            add(
+                                PresetBadgeSpec(
+                                    text = stringResource(R.string.preset_active_badge),
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                )
+                            )
+                        }
+                        if (indep.channelSwap) {
+                            add(
+                                PresetBadgeSpec(
+                                    text = stringResource(R.string.badge_lr_swap_on),
+                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                )
+                            )
+                        }
+                    },
+                    active = isSelectedLr,
+                    picked = libraryState.selection?.contains(ref),
+                    onApply = { onSelectIndependentPreset(indep.id) },
+                    onTogglePick = { libraryState.toggle(ref) },
+                    menu = { close ->
+                        if (isIndepModified) {
+                            GlassMenuItem(
+                                text = stringResource(R.string.action_overwrite_save),
+                                icon = LucideIcons.Check,
+                                onClick = { close(); overwriteIndepTarget = indep }
+                            )
+                            GlassMenuItem(
+                                text = stringResource(R.string.action_revert_to_imported),
+                                icon = LucideIcons.RotateCcw,
+                                onClick = { close(); onRevertIndependentPreset(indep.id) }
+                            )
+                        }
+                        GlassMenuItem(
+                            text = stringResource(
+                                if (indep.channelSwap) {
+                                    R.string.action_lr_channel_swap_turn_off
+                                } else {
+                                    R.string.action_lr_channel_swap_turn_on
                                 }
+                            ),
+                            icon = LucideIcons.ArrowLeftRight,
+                            onClick = { close(); onSetIndependentChannelSwap(indep.id, !indep.channelSwap) }
+                        )
+                        GlassMenuItem(
+                            text = stringResource(R.string.action_save_as_new),
+                            icon = LucideIcons.Save,
+                            onClick = { close(); saveAsNew() }
+                        )
+                        GlassMenuItem(
+                            text = stringResource(R.string.action_rename),
+                            icon = LucideIcons.Pencil,
+                            onClick = { close(); renameIndepTarget = indep }
+                        )
+                        GlassMenuItem(
+                            text = stringResource(R.string.action_duplicate),
+                            icon = LucideIcons.Copy,
+                            onClick = { close(); onDuplicateIndependentPreset(indep.id) }
+                        )
+                        GlassMenuItem(
+                            text = stringResource(R.string.action_move_to_folder),
+                            icon = LucideIcons.FolderMove,
+                            onClick = { close(); libraryState.moveRequest = setOf(ref) }
+                        )
+                        GlassMenuDivider()
+                        GlassMenuItem(
+                            text = stringResource(R.string.action_delete),
+                            icon = LucideIcons.Trash2,
+                            destructive = true,
+                            onClick = { close(); deleteIndepTarget = indep }
+                        )
+                    },
+                    extra = {
+                        AnimatedVisibility(visible = isIndepModified && !libraryState.selecting) {
+                            ModifiedInlineActionRow(
+                                onOverwrite = { overwriteIndepTarget = indep },
+                                onRevert = { onRevertIndependentPreset(indep.id) },
+                                onSaveAsNew = saveAsNew
                             )
                         }
                     }
+                )
+            }
+
+            if (folders.isEmpty()) {
+                val totalLrRows = independentPresets.size + 1
+                ExpressiveGroup {
+                    noneRow(totalLrRows)
+                    independentPresets.forEachIndexed { idx, indep ->
+                        key(indep.id) { lrRow(indep, idx + 1, totalLrRows) }
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    noneRow(1)
+                    groupByFolder(independentPresets, folders, includeEmptyFolders = false) { it.folderId }
+                        .forEach { group ->
+                            key(group.folder?.id) {
+                                FolderSection(
+                                    kind = PresetKind.INDEPENDENT,
+                                    folder = group.folder,
+                                    itemCount = group.items.size,
+                                    containsActive = draftIndependentPreset == null &&
+                                        group.items.any { it.id == selectedIndependentPresetId },
+                                ) { i, index, count ->
+                                    key(group.items[i].id) { lrRow(group.items[i], index, count) }
+                                }
+                            }
+                        }
                 }
             }
         }
@@ -730,7 +739,7 @@ fun PresetsTab(
             activeIndependentName = activeIndepForSave?.takeIf { it.hasAnyFilterOrGain }?.name,
             onDismiss = { saveAsTarget = null },
             onConfirm = { newName, revertSource, includeLr ->
-                onSaveCommonAsNew(newName, target.id, revertSource, includeLr)
+                onSaveCommonAsNew(newName, target.id, revertSource, includeLr, saveAsFolderId)
                 saveAsTarget = null
             }
         )
@@ -745,6 +754,28 @@ fun PresetsTab(
             onConfirm = {
                 onRenamePreset(p.id, it)
                 renameTarget = null
+            }
+        )
+    }
+
+    overwriteTarget?.let { p ->
+        OverwritePresetDialog(
+            name = p.displayName(),
+            onDismiss = { overwriteTarget = null },
+            onConfirm = {
+                overwriteTarget = null
+                onOverwriteCommonPreset(p.id)
+            }
+        )
+    }
+
+    overwriteIndepTarget?.let { p ->
+        OverwritePresetDialog(
+            name = p.name,
+            onDismiss = { overwriteIndepTarget = null },
+            onConfirm = {
+                overwriteIndepTarget = null
+                onOverwriteIndependentPreset(p.id)
             }
         )
     }
@@ -907,19 +938,88 @@ internal fun PresetStatusPill(
 
 @Composable
 private fun ModifiedInlineActionRow(
+    onOverwrite: () -> Unit,
+    onRevert: () -> Unit,
+    onSaveAsNew: () -> Unit,
+) {
+    // Three labels do not fit side by side next to the ⋮ button, so the main action has its own row.
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(end = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Button(
+            onClick = onOverwrite,
+            shapes = ButtonDefaults.shapes(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 34.dp)
+        ) {
+            Icon(LucideIcons.Check, contentDescription = null, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = stringResource(R.string.action_overwrite_save),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                softWrap = false,
+                maxLines = 1
+            )
+        }
+        ModifiedSecondaryActions(onRevert = onRevert, onSaveAsNew = onSaveAsNew)
+    }
+}
+
+/** Confirms making the edited EQ the saved state, because the previous one cannot be restored. */
+@Composable
+internal fun OverwritePresetDialog(
+    name: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val accent = LocalQuveExpressiveColorScheme.current ?: MaterialTheme.colorScheme
+    GlassAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.dialog_overwrite_title)) },
+        text = { Text(stringResource(R.string.dialog_overwrite_message, name)) },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                shapes = ButtonDefaults.shapes(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accent.primary,
+                    contentColor = accent.onPrimary
+                )
+            ) {
+                Text(stringResource(R.string.action_overwrite_save), softWrap = false, maxLines = 1)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                shapes = ButtonDefaults.shapes(),
+                colors = ButtonDefaults.textButtonColors(contentColor = accent.primary)
+            ) {
+                Text(stringResource(R.string.action_cancel), softWrap = false, maxLines = 1)
+            }
+        }
+    )
+}
+
+@Composable
+private fun ModifiedSecondaryActions(
     onRevert: () -> Unit,
     onSaveAsNew: () -> Unit,
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(end = 10.dp),
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         FilledTonalButton(
             onClick = onRevert,
-            shape = CircleShape,
+            shapes = ButtonDefaults.shapes(),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             modifier = Modifier
                 .weight(1f)
@@ -938,7 +1038,7 @@ private fun ModifiedInlineActionRow(
         }
         OutlinedButton(
             onClick = onSaveAsNew,
-            shape = CircleShape,
+            shapes = ButtonDefaults.shapes(),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             modifier = Modifier
                 .weight(1f)
@@ -984,14 +1084,14 @@ fun BundlePresetConflictDialog(
                 )
                 FilledTonalButton(
                     onClick = onCommonOnly,
-                    shape = CircleShape,
+                    shapes = ButtonDefaults.shapes(),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(stringResource(R.string.action_apply_common_only), softWrap = false, maxLines = 1)
                 }
                 Button(
                     onClick = onBoth,
-                    shape = CircleShape,
+                    shapes = ButtonDefaults.shapes(),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = expressiveColors.primary,
                         contentColor = expressiveColors.onPrimary

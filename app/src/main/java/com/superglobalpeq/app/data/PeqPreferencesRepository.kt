@@ -12,6 +12,8 @@ import com.superglobalpeq.app.model.DeviceRuleAction
 import com.superglobalpeq.app.model.EqPreset
 import com.superglobalpeq.app.model.IndependentPeqBaseline
 import com.superglobalpeq.app.model.IndependentPeqPreset
+import com.superglobalpeq.app.model.PresetFolder
+import com.superglobalpeq.app.model.PresetLibrary
 import com.superglobalpeq.app.model.SwapPosition
 import com.superglobalpeq.app.model.clampLatencyTargetMs
 import org.json.JSONArray
@@ -37,7 +39,9 @@ class PeqPreferencesRepository(context: Context) {
         val appAudioModes: Map<String, AppAudioMode> = emptyMap(),
         val appLatencyOverridesMs: Map<String, Int> = emptyMap(),
         val backgroundPersistenceEnabled: Boolean = false,
-        val masterPowerOn: Boolean = false
+        val masterPowerOn: Boolean = false,
+        val presetFolders: List<PresetFolder> = emptyList(),
+        val collapsedPresetGroups: Set<String> = emptySet()
     )
 
     data class SplitMigrationResult(
@@ -50,6 +54,7 @@ class PeqPreferencesRepository(context: Context) {
     )
 
     fun load(): PersistedSettings {
+        backUpPresetsBeforeFolders()
         val localized = QuveSettings.localizedContext(appContext)
         val bypass = prefs.getBoolean(KEY_BYPASS, false)
         var channelSwap = prefs.getBoolean(KEY_CHANNEL_SWAP, false)
@@ -185,8 +190,51 @@ class PeqPreferencesRepository(context: Context) {
             appAudioModes = appAudioModes,
             appLatencyOverridesMs = appLatencyOverridesMs,
             backgroundPersistenceEnabled = backgroundPersistenceEnabled,
-            masterPowerOn = masterPowerOn
+            masterPowerOn = masterPowerOn,
+            presetFolders = PresetFolder.listFromJsonString(prefs.getString(KEY_PRESET_FOLDERS, null)),
+            collapsedPresetGroups = prefs.getStringSet(KEY_COLLAPSED_PRESET_GROUPS, null)?.toSet().orEmpty()
         )
+    }
+
+    /** Keeps the raw preset lists as they were before the first run of a version with folders. */
+    private fun backUpPresetsBeforeFolders() {
+        if (prefs.getBoolean(KEY_BACKED_UP_PRE_FOLDERS, false)) return
+        prefs.edit().apply {
+            listOf(KEY_PRESETS, KEY_INDEPENDENT_PRESETS).forEach { key ->
+                prefs.getString(key, null)?.let { putString(key + PRE_FOLDERS_BACKUP_SUFFIX, it) }
+            }
+            putBoolean(KEY_BACKED_UP_PRE_FOLDERS, true)
+        }.apply()
+    }
+
+    fun savePresetFolders(folders: List<PresetFolder>) {
+        prefs.edit().putString(KEY_PRESET_FOLDERS, PresetFolder.listToJsonString(folders)).apply()
+    }
+
+    fun saveCollapsedPresetGroups(keys: Set<String>) {
+        prefs.edit().putStringSet(KEY_COLLAPSED_PRESET_GROUPS, keys.toSet()).apply()
+    }
+
+    /** Writes everything a library edit touches in one transaction, so it can never be half saved. */
+    fun savePresetLibrary(library: PresetLibrary, folders: List<PresetFolder>) {
+        prefs.edit().apply {
+            putString(KEY_PRESETS, JSONArray().apply { library.presets.forEach { put(it.toJson()) } }.toString())
+            putString(
+                KEY_INDEPENDENT_PRESETS,
+                JSONArray().apply { library.independentPresets.forEach { put(it.toJson()) } }.toString()
+            )
+            putString(KEY_PRESET_FOLDERS, PresetFolder.listToJsonString(folders))
+            putString(KEY_SELECTED_PRESET_ID, library.selectedPresetId)
+            if (library.selectedIndependentPresetId == null) {
+                remove(KEY_SELECTED_INDEPENDENT_PRESET_ID)
+            } else {
+                putString(KEY_SELECTED_INDEPENDENT_PRESET_ID, library.selectedIndependentPresetId)
+            }
+            putString(
+                KEY_DEVICE_RULES,
+                JSONArray().apply { library.deviceRules.forEach { put(it.toJson()) } }.toString()
+            )
+        }.apply()
     }
 
     fun savePresets(presets: List<EqPreset>) {
@@ -323,6 +371,10 @@ class PeqPreferencesRepository(context: Context) {
         private const val KEY_SELECTED_PRESET_ID = "selected_preset_id_v1"
         private const val KEY_INDEPENDENT_PRESETS = "independent_presets_v1"
         private const val KEY_SELECTED_INDEPENDENT_PRESET_ID = "selected_independent_preset_id_v1"
+        private const val KEY_PRESET_FOLDERS = "preset_folders_v1"
+        private const val KEY_COLLAPSED_PRESET_GROUPS = "collapsed_preset_groups_v1"
+        private const val KEY_BACKED_UP_PRE_FOLDERS = "backed_up_pre_folders_v1"
+        private const val PRE_FOLDERS_BACKUP_SUFFIX = "_backup_pre_folders"
         private const val KEY_BYPASS = "bypass_v1"
         private const val KEY_CHANNEL_SWAP = "channel_swap_v1"
         private const val KEY_SWAP_POSITION = "swap_position_v1"

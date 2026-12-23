@@ -10,7 +10,17 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.material3.FloatingToolbarDefaults
+import com.superglobalpeq.app.model.refsInFolder
+import com.superglobalpeq.app.ui.components.PresetLibraryDialogs
+import com.superglobalpeq.app.ui.components.PresetLibraryUiState
+import com.superglobalpeq.app.ui.components.PresetSelectionToolbar
+import com.superglobalpeq.app.ui.components.allRefs
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -135,7 +145,8 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 
 private data class PasteDialogState(
-    val sectionTarget: PeqChannelTarget? // null = whole preset import
+    val sectionTarget: PeqChannelTarget?, // null = whole preset import
+    val folderId: String? = null
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -152,6 +163,9 @@ fun MainScreen(
     var currentTab by rememberSaveable { mutableStateOf(QuveTab.PEQ) }
     var presetsSubTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var pasteDialog by remember { mutableStateOf<PasteDialogState?>(null) }
+    // Saveable: the system may drop this process while the file picker is open.
+    var pendingImportFolderId by rememberSaveable { mutableStateOf<String?>(null) }
+    val libraryState = remember { PresetLibraryUiState() }
     var pendingImportConflict by remember { mutableStateOf<Pair<EqPreset, IndependentPeqPreset>?>(null) }
     var showAppearanceSheet by rememberSaveable { mutableStateOf(false) }
     var showBypassPickerSheet by rememberSaveable { mutableStateOf(false) }
@@ -235,6 +249,14 @@ fun MainScreen(
         scrollConnection.expand()
     }
 
+    LaunchedEffect(currentTab, presetsSubTabIndex) {
+        libraryState.clearSelection()
+    }
+
+    LaunchedEffect(uiState.presets, uiState.independentPresets) {
+        libraryState.retainExisting(uiState.presetLibrary)
+    }
+
     LaunchedEffect(uiState.statusBanner) {
         val msg = uiState.statusBanner ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
@@ -244,6 +266,8 @@ fun MainScreen(
     val openDocLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
+        val targetFolderId = pendingImportFolderId
+        pendingImportFolderId = null
         if (uri != null) {
             runCatching {
                 val displayName = queryFileDisplayName(context, uri)
@@ -255,7 +279,7 @@ fun MainScreen(
                     ?.bufferedReader()
                     ?.use { it.readText() }
                     ?: ""
-                handleApoImportResult(PeqEngineManager.importApoAsNewPreset(content, displayName))
+                handleApoImportResult(PeqEngineManager.importApoAsNewPreset(content, displayName, targetFolderId))
             }
         }
     }
@@ -405,6 +429,13 @@ fun MainScreen(
                                     onRevertCommonToOriginal = {
                                         PeqEngineManager.revertPresetToBaseline(uiState.activeCommonPreset.id)
                                     },
+                                    onOverwriteCommon = {
+                                        PeqEngineManager.overwritePresetBaseline(uiState.activeCommonPreset.id)
+                                    },
+                                    onOverwriteIndependent = {
+                                        uiState.selectedIndependentPresetId
+                                            ?.let { PeqEngineManager.overwriteIndependentPresetBaseline(it) }
+                                    },
                                     onSaveCommonAsNew = { newName, revertSource, includeLr ->
                                         PeqEngineManager.saveAsNewPreset(
                                             newName = newName,
@@ -444,6 +475,16 @@ fun MainScreen(
                                 if (presetsSubTabIndex == 0) {
                                     PresetsTab(
                                         presets = uiState.presets,
+                                        folders = uiState.presetFolders,
+                                        collapsedGroups = uiState.collapsedPresetGroups,
+                                        libraryState = libraryState,
+                                        onToggleGroup = { kind, id -> PeqEngineManager.togglePresetGroup(kind, id) },
+                                        onReorderFolder = { id, delta ->
+                                            PeqEngineManager.reorderPresetFolder(id, delta)
+                                        },
+                                        onSelectFolderContents = { id ->
+                                            libraryState.select(uiState.presetLibrary.refsInFolder(id))
+                                        },
                                         selectedPresetId = uiState.selectedPresetId,
                                         activeCommonPreset = uiState.activeCommonPreset,
                                         independentPresets = uiState.independentPresets,
@@ -453,12 +494,17 @@ fun MainScreen(
                                             PeqEngineManager.selectSavedPreset(id, applyLrToo)
                                         },
                                         onRevertCommonPreset = { PeqEngineManager.revertPresetToBaseline(it) },
-                                        onSaveCommonAsNew = { newName, sourceId, revertSource, includeLr ->
+                                        onOverwriteCommonPreset = { PeqEngineManager.overwritePresetBaseline(it) },
+                                        onOverwriteIndependentPreset = {
+                                            PeqEngineManager.overwriteIndependentPresetBaseline(it)
+                                        },
+                                        onSaveCommonAsNew = { newName, sourceId, revertSource, includeLr, folderId ->
                                             PeqEngineManager.saveAsNewPreset(
                                                 newName = newName,
                                                 sourcePresetId = sourceId,
                                                 revertSourceToBaseline = revertSource,
-                                                includeActiveIndependent = includeLr
+                                                includeActiveIndependent = includeLr,
+                                                folderId = folderId
                                             )
                                         },
                                         onRenamePreset = { id, name -> PeqEngineManager.renamePreset(id, name) },
@@ -481,8 +527,13 @@ fun MainScreen(
                                         onRenameIndependentPreset = { id, name -> PeqEngineManager.renameIndependentPreset(id, name) },
                                         onDuplicateIndependentPreset = { PeqEngineManager.duplicateIndependentPreset(it) },
                                         onDeleteIndependentPreset = { PeqEngineManager.deleteIndependentPreset(it) },
-                                        onImportApoFile = { openDocLauncher.launch(arrayOf("text/plain", "*/*")) },
-                                        onOpenPasteApoModal = { pasteDialog = PasteDialogState(null) },
+                                        onImportApoFile = { folderId ->
+                                            pendingImportFolderId = folderId
+                                            openDocLauncher.launch(arrayOf("text/plain", "*/*"))
+                                        },
+                                        onOpenPasteApoModal = { folderId ->
+                                            pasteDialog = PasteDialogState(null, folderId)
+                                        },
                                         onExportApoFile = {
                                             val safeName = uiState.activeCommonPreset.name
                                                 .replace(Regex("""[^\w\- ]+"""), "_")
@@ -555,6 +606,7 @@ fun MainScreen(
                                 deviceRules = uiState.deviceRules,
                                 presets = uiState.presets,
                                 independentPresets = uiState.independentPresets,
+                                folders = uiState.presetFolders,
                                 onUpdateDeviceRule = { k, a, pid, indepA, indepPid, swapA ->
                                     PeqEngineManager.updateDeviceRule(k, a, pid, indepA, indepPid, swapA)
                                 },
@@ -610,32 +662,62 @@ fun MainScreen(
             )
 
             // 4. Floating Liquid Glass Tab Bar + persistent PEQ Quick Control Pill
-            QuveFloatingDock(
-                selectedTab = currentTab,
-                onSelectTab = { tapped ->
-                    if (tapped == currentTab) {
-                        val activeScroll = when (tapped) {
-                            QuveTab.PEQ -> peqScrollState
-                            QuveTab.PRESETS -> presetsScrollState
-                            QuveTab.ROUTING -> routingScrollState
-                            QuveTab.SHOOTOUT -> shootoutScrollState
-                        }
-                        coroutineScope.launch { activeScroll.animateScrollTo(0) }
-                    } else {
-                        currentTab = tapped
-                    }
-                },
-                scrollConnection = scrollConnection,
-                uiState = uiState,
-                shootoutRound = shootoutState.running?.round,
-                onToggleMaster = { PeqEngineManager.setMasterPower(!uiState.masterPowerOn) },
-                onToggleChannelSwap = { PeqEngineManager.setChannelSwap(!uiState.channelSwap, uiState.swapPosition) },
-                onOpenQuickTarget = {
-                    currentTab = if (shootoutState.running != null) QuveTab.SHOOTOUT else QuveTab.PEQ
-                },
-                onHeightChanged = { floatingBarsHeightPx = it },
+            //    (the selection toolbar takes its place while presets are being selected)
+            BackHandler(enabled = libraryState.selecting) { libraryState.clearSelection() }
+            val motionScheme = MaterialTheme.motionScheme
+            AnimatedVisibility(
+                visible = !libraryState.selecting,
+                enter = slideInVertically(motionScheme.defaultSpatialSpec()) { it },
+                exit = slideOutVertically(motionScheme.fastSpatialSpec()) { it },
                 modifier = Modifier.align(Alignment.BottomCenter),
-            )
+            ) {
+                QuveFloatingDock(
+                    selectedTab = currentTab,
+                    onSelectTab = { tapped ->
+                        if (tapped == currentTab) {
+                            val activeScroll = when (tapped) {
+                                QuveTab.PEQ -> peqScrollState
+                                QuveTab.PRESETS -> presetsScrollState
+                                QuveTab.ROUTING -> routingScrollState
+                                QuveTab.SHOOTOUT -> shootoutScrollState
+                            }
+                            coroutineScope.launch { activeScroll.animateScrollTo(0) }
+                        } else {
+                            currentTab = tapped
+                        }
+                    },
+                    scrollConnection = scrollConnection,
+                    uiState = uiState,
+                    shootoutRound = shootoutState.running?.round,
+                    onToggleMaster = { PeqEngineManager.setMasterPower(!uiState.masterPowerOn) },
+                    onToggleChannelSwap = { PeqEngineManager.setChannelSwap(!uiState.channelSwap, uiState.swapPosition) },
+                    onOpenQuickTarget = {
+                        currentTab = if (shootoutState.running != null) QuveTab.SHOOTOUT else QuveTab.PEQ
+                    },
+                    onHeightChanged = { floatingBarsHeightPx = it },
+                )
+            }
+            var shownSelectionCount by remember { mutableIntStateOf(0) }
+            libraryState.selection?.let { shownSelectionCount = it.size }
+            AnimatedVisibility(
+                visible = libraryState.selecting,
+                enter = slideInVertically(motionScheme.defaultSpatialSpec()) { it * 2 } +
+                    fadeIn(motionScheme.defaultEffectsSpec()),
+                exit = slideOutVertically(motionScheme.fastSpatialSpec()) { it * 2 } +
+                    fadeOut(motionScheme.fastEffectsSpec()),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(floatingBarInsets)
+                    .padding(bottom = FloatingToolbarDefaults.ScreenOffset),
+            ) {
+                PresetSelectionToolbar(
+                    count = shownSelectionCount,
+                    onClose = { libraryState.clearSelection() },
+                    onMove = { libraryState.moveRequest = libraryState.selection },
+                    onSelectAll = { libraryState.select(uiState.presetLibrary.allRefs()) },
+                    onDelete = { libraryState.deleteSelectionRequest = libraryState.selection },
+                )
+            }
 
             // 5. Snackbar floating cleanly above the dock
             val density = LocalDensity.current
@@ -690,12 +772,14 @@ fun MainScreen(
             )
         }
 
+        PresetLibraryDialogs(state = libraryState, uiState = uiState)
+
         pasteDialog?.let { dlg ->
             PasteApoDialog(
                 sectionTarget = dlg.sectionTarget,
                 onDismiss = { pasteDialog = null },
                 onImportWholePreset = { text, name ->
-                    handleApoImportResult(PeqEngineManager.importApoAsNewPreset(text, name))
+                    handleApoImportResult(PeqEngineManager.importApoAsNewPreset(text, name, dlg.folderId))
                     pasteDialog = null
                 },
                 onImportSection = { text, target ->

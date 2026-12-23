@@ -83,8 +83,10 @@ fun PeqEditorTab(
     onRemoveBand: (PeqChannelTarget, String) -> Unit,
     onOpenSectionPasteDialog: (PeqChannelTarget) -> Unit,
     onRevertCommonToOriginal: () -> Unit,
+    onOverwriteCommon: () -> Unit,
     onSaveCommonAsNew: (newName: String, revertSourceToOriginal: Boolean, includeActiveLr: Boolean) -> Unit,
     onRevertIndependentToOriginal: () -> Unit,
+    onOverwriteIndependent: () -> Unit,
     onSaveIndependentAsNew: (newName: String, revertSourceToOriginal: Boolean, channelSwap: Boolean) -> Unit,
     onDiscardDraftIndependent: () -> Unit,
     modifier: Modifier = Modifier
@@ -94,6 +96,29 @@ fun PeqEditorTab(
     var editingNumericBand by remember { mutableStateOf<PeqBand?>(null) }
     var showSaveCommonAsDialog by remember { mutableStateOf(false) }
     var showSaveIndepAsDialog by remember { mutableStateOf(false) }
+    var confirmCommonOverwrite by remember { mutableStateOf(false) }
+    var confirmIndepOverwrite by remember { mutableStateOf(false) }
+
+    if (confirmCommonOverwrite) {
+        OverwritePresetDialog(
+            name = commonPreset.displayName(),
+            onDismiss = { confirmCommonOverwrite = false },
+            onConfirm = {
+                confirmCommonOverwrite = false
+                onOverwriteCommon()
+            }
+        )
+    }
+    if (confirmIndepOverwrite) {
+        OverwritePresetDialog(
+            name = activeSavedIndependent?.name.orEmpty(),
+            onDismiss = { confirmIndepOverwrite = false },
+            onConfirm = {
+                confirmIndepOverwrite = false
+                onOverwriteIndependent()
+            }
+        )
+    }
 
     val isCommonTarget = editingTarget == PeqChannelTarget.COMMON
     val showCommonModifiedBar = isCommonTarget && commonPreset.isCommonModifiedFromBaseline
@@ -106,28 +131,22 @@ fun PeqEditorTab(
     ) {
         // Modified Common preset quick bar
         AnimatedVisibility(visible = showCommonModifiedBar) {
-            EditorStatusActionBar(
+            EditedPresetActionBar(
                 title = stringResource(R.string.preset_name_edited_format, commonPreset.displayName()),
-                primaryLabel = stringResource(R.string.action_revert_to_original),
-                primaryIcon = LucideIcons.RotateCcw,
-                onPrimaryClick = onRevertCommonToOriginal,
-                secondaryLabel = stringResource(R.string.action_save_as_new_short),
-                secondaryIcon = LucideIcons.Save,
-                onSecondaryClick = { showSaveCommonAsDialog = true },
+                onOverwrite = { confirmCommonOverwrite = true },
+                onRevert = onRevertCommonToOriginal,
+                onSaveAsNew = { showSaveCommonAsDialog = true },
             )
         }
 
         // Modified L/R preset quick bar
         AnimatedVisibility(visible = showIndepModifiedBar) {
             val indepName = activeSavedIndependent?.name.orEmpty()
-            EditorStatusActionBar(
+            EditedPresetActionBar(
                 title = stringResource(R.string.preset_name_edited_format, indepName),
-                primaryLabel = stringResource(R.string.action_revert_to_original),
-                primaryIcon = LucideIcons.RotateCcw,
-                onPrimaryClick = onRevertIndependentToOriginal,
-                secondaryLabel = stringResource(R.string.action_save_as_new_short),
-                secondaryIcon = LucideIcons.Save,
-                onSecondaryClick = { showSaveIndepAsDialog = true },
+                onOverwrite = { confirmIndepOverwrite = true },
+                onRevert = onRevertIndependentToOriginal,
+                onSaveAsNew = { showSaveIndepAsDialog = true },
             )
         }
 
@@ -384,6 +403,91 @@ fun PeqEditorTab(
                 editingNumericBand = null
             }
         )
+    }
+}
+
+@Composable
+private fun EditedPresetActionBar(
+    title: String,
+    onOverwrite: () -> Unit,
+    onRevert: () -> Unit,
+    onSaveAsNew: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.60f),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Button(
+                    onClick = onOverwrite,
+                    shapes = ButtonDefaults.shapes(),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 32.dp)
+                ) {
+                    Icon(LucideIcons.Check, contentDescription = null, modifier = Modifier.size(13.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = stringResource(R.string.action_overwrite_save),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        softWrap = false,
+                        maxLines = 1
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onRevert,
+                    shapes = ButtonDefaults.shapes(),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 32.dp)
+                ) {
+                    Icon(LucideIcons.RotateCcw, contentDescription = null, modifier = Modifier.size(13.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = stringResource(R.string.action_revert_to_original),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        softWrap = false,
+                        maxLines = 1
+                    )
+                }
+                OutlinedButton(
+                    onClick = onSaveAsNew,
+                    shapes = ButtonDefaults.shapes(),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 32.dp)
+                ) {
+                    Icon(LucideIcons.Save, contentDescription = null, modifier = Modifier.size(13.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = stringResource(R.string.action_save_as_new_short),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        softWrap = false,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
     }
 }
 

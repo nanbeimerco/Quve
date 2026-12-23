@@ -132,6 +132,9 @@ private fun parseBandsJson(obj: JSONObject, key: String): List<PeqBand> {
     }
 }
 
+private fun parseFolderId(obj: JSONObject): String? =
+    if (obj.isNull("folderId")) null else obj.optString("folderId").takeIf { it.isNotEmpty() }
+
 private fun bandsToJson(bands: List<PeqBand>): JSONArray =
     JSONArray().apply { bands.forEach { put(it.toJson()) } }
 
@@ -188,7 +191,9 @@ data class IndependentPeqPreset(
     val rightBands: List<PeqBand> = emptyList(),
     val channelSwap: Boolean = false,
     val updatedAtEpochMs: Long = System.currentTimeMillis(),
-    val baseline: IndependentPeqBaseline? = null
+    val baseline: IndependentPeqBaseline? = null,
+    /** [PresetFolder] this preset is filed under; null = unfiled. */
+    val folderId: String? = null
 ) {
     val isModifiedFromBaseline: Boolean
         get() = baseline != null && !matchesBaseline(baseline)
@@ -259,6 +264,9 @@ data class IndependentPeqPreset(
         if (baseline != null) {
             put("baseline", baseline.toJson())
         }
+        if (folderId != null) {
+            put("folderId", folderId)
+        }
     }
 
     companion object {
@@ -278,7 +286,8 @@ data class IndependentPeqPreset(
                 rightBands = parseBandsJson(obj, "rightBands"),
                 channelSwap = swap,
                 updatedAtEpochMs = obj.optLong("updatedAtEpochMs", System.currentTimeMillis()),
-                baseline = baseline
+                baseline = baseline,
+                folderId = parseFolderId(obj)
             )
         }
     }
@@ -348,7 +357,9 @@ data class EqPreset(
     val swapPosition: SwapPosition = SwapPosition.BEFORE_INDEPENDENT_EQ,
     val updatedAtEpochMs: Long = System.currentTimeMillis(),
     val baseline: EqPresetBaseline? = null,
-    val linkedIndependentPresetId: String? = null
+    val linkedIndependentPresetId: String? = null,
+    /** [PresetFolder] this preset is filed under; null = unfiled. */
+    val folderId: String? = null
 ) {
     val isModifiedFromBaseline: Boolean
         get() = baseline != null && !matchesBaseline(baseline)
@@ -402,6 +413,14 @@ data class EqPreset(
 
     fun withCapturedBaseline(): EqPreset = copy(baseline = EqPresetBaseline.fromPreset(this))
 
+    /** Makes the current Common EQ the saved state; the counterpart of [revertCommonToBaseline]. */
+    fun withCommonBaselineOverwritten(): EqPreset = copy(
+        baseline = baseline?.copy(
+            commonPreampDb = commonPreampDb,
+            commonBands = commonBands.map { it.copy() }
+        ) ?: EqPresetBaseline.fromPreset(this)
+    )
+
     fun preampFor(target: PeqChannelTarget): Double = when (target) {
         PeqChannelTarget.COMMON -> commonPreampDb
         PeqChannelTarget.LEFT -> leftPreampDb
@@ -454,6 +473,9 @@ data class EqPreset(
         if (linkedIndependentPresetId != null) {
             put("linkedIndependentPresetId", linkedIndependentPresetId)
         }
+        if (folderId != null) {
+            put("folderId", folderId)
+        }
     }
 
     companion object {
@@ -481,7 +503,8 @@ data class EqPreset(
                 swapPosition = swapPos,
                 updatedAtEpochMs = obj.optLong("updatedAtEpochMs", System.currentTimeMillis()),
                 baseline = baseline,
-                linkedIndependentPresetId = linkedId
+                linkedIndependentPresetId = linkedId,
+                folderId = parseFolderId(obj)
             )
             return preset to hasSwapKey
         }
@@ -628,7 +651,8 @@ fun composeEffectivePreset(
     rightPreampDb = independentPreset?.rightPreampDb ?: 0.0,
     rightBands = independentPreset?.rightBands?.map { it.copy() } ?: emptyList(),
     channelSwap = channelSwap,
-    swapPosition = swapPosition
+    swapPosition = swapPosition,
+    folderId = null
 )
 
 enum class BundleSelectionOutcome {

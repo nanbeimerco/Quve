@@ -1,5 +1,7 @@
 package com.superglobalpeq.app.ui.components
 
+import com.superglobalpeq.app.model.PresetFolder
+import com.superglobalpeq.app.model.presetPickerEntries
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -18,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1109,6 +1110,7 @@ fun TrackEqEditorSheet(
     if (showPresetPicker) {
         TrackPresetPickerDialog(
             presets = uiState.presets,
+            folders = uiState.presetFolders,
             onDismiss = { showPresetPicker = false },
             onSelect = { preset ->
                 updateSource(TrackEqSource.fromPresetRef(preset))
@@ -1223,9 +1225,11 @@ fun TrackEqEditorSheet(
 @Composable
 private fun TrackPresetPickerDialog(
     presets: List<EqPreset>,
+    folders: List<PresetFolder>,
     onDismiss: () -> Unit,
     onSelect: (EqPreset) -> Unit
 ) {
+    val entries = remember(presets, folders) { presetPickerEntries(presets, folders) { it.folderId } }
     GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.track_eq_pick_preset_title)) },
@@ -1236,11 +1240,11 @@ private fun TrackPresetPickerDialog(
                     .heightIn(max = 360.dp),
                 verticalArrangement = Arrangement.spacedBy(ExpressiveGroupDefaults.Gap)
             ) {
-                itemsIndexed(presets, key = { _, p -> p.id }) { idx, preset ->
+                presetPickerItems(entries, idOf = { it.id }) { preset, index, count ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .expressiveItem(idx, presets.size, MaterialTheme.colorScheme.surfaceContainerLow)
+                            .expressiveItem(index, count, MaterialTheme.colorScheme.surfaceContainerLow)
                             .clickable { onSelect(preset) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically

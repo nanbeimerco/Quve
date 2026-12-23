@@ -593,4 +593,47 @@
     <string name="track_eq_stack_empty_bands_hint">追加バンドはありません（ベースEQのまま再生されます）。上のボタンから曲専用バンドを追加してください。</string>
     <string name="track_eq_stack_preamp_title">追加プリアンプ (オフセット)</string>
     <string name="track_eq_graph_delta_hint">この曲に追加する補正カーブのみ（0 dB 基準）を表示中。最終特性は「合成後」で確認できます。</string>
+
+    <!-- Preset folders & multi-select -->
+    <string name="folder_unfiled">未分類</string>
+    <string name="action_new_folder">新しいフォルダ</string>
+    <string name="action_create">作成</string>
+    <string name="dialog_rename_folder_title">フォルダ名を変更</string>
+    <string name="field_folder_name">フォルダ名</string>
+    <string name="folder_name_duplicate_error">同じ名前のフォルダがあります</string>
+    <string name="cd_folder_actions">フォルダ「%1$s」の操作</string>
+    <string name="cd_folder_expanded">開いています</string>
+    <string name="cd_folder_collapsed">閉じています</string>
+    <string name="action_add_eq">EQを追加</string>
+    <string name="folder_empty_hint">このフォルダは空です</string>
+    <string name="action_save_current_eq">現在のEQを保存</string>
+    <string name="action_move_to_folder">フォルダへ移動</string>
+    <string name="action_move">移動</string>
+    <string name="action_move_up">上へ</string>
+    <string name="action_move_down">下へ</string>
+    <string name="action_select">選択</string>
+    <string name="action_select_all">すべて選択</string>
+    <string name="cd_exit_selection">選択を終了</string>
+    <string name="selection_count">%1$d件</string>
+    <string name="move_sheet_subtitle">移動するプリセット：%1$d件</string>
+    <string name="move_include_linked_lr">連動するL/Rプリセットも移動</string>
+    <string name="move_linked_lr_shared">ほかのセットもこのL/Rプリセットを使っています</string>
+    <string name="dialog_delete_folder_title">フォルダを削除しますか？</string>
+    <string name="dialog_delete_folder_message">「%1$s」にはプリセットが%2$d件あります。未分類に戻すか、一緒に削除できます。</string>
+    <string name="dialog_delete_folder_empty_message">「%1$s」は空です。</string>
+    <string name="action_delete_folder_only">フォルダだけ削除</string>
+    <string name="action_delete_folder_contents">中のプリセットも削除</string>
+    <string name="dialog_delete_selected_title">選択した%1$d件を削除しますか？</string>
+    <string name="dialog_delete_selected_message">この操作は取り消せません。</string>
+    <string name="delete_impact_device_rules">割り当てが外れるデバイス別ルール：%1$d件</string>
+    <string name="delete_impact_track_rules">内容をコピーして残す曲別EQ：%1$d件</string>
+    <string name="delete_impact_bundles">L/Rとの連動が外れるセット：%1$d件</string>
+    <string name="delete_needs_one_common">保存済みプリセットは最低1件必要なため、すべては削除できません。</string>
+    <string name="banner_moved_to_folder">「%1$s」へ移動しました</string>
+    <string name="banner_deleted_folder">フォルダ「%1$s」を削除しました</string>
+    <string name="banner_deleted_presets_count">プリセットを%1$d件削除しました</string>
+    <string name="action_overwrite_save">上書き保存</string>
+    <string name="dialog_overwrite_title">上書き保存しますか？</string>
+    <string name="dialog_overwrite_message">今の設定を「%1$s」の保存内容にします。以前の設定には戻せなくなります。</string>
+    <string name="banner_overwrote_preset">「%1$s」を上書き保存しました</string>
 </resources>

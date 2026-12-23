@@ -1,5 +1,8 @@
 package com.superglobalpeq.app.tile
 
+import com.superglobalpeq.app.model.presetPickerEntries
+import com.superglobalpeq.app.model.presetPickerLeadingGroupSize
+import com.superglobalpeq.app.ui.components.presetPickerItems
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -24,7 +27,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -446,14 +448,16 @@ private fun SavedPresetsQuickList(
     uiState: AppUiState,
     onSelectPreset: (EqPreset) -> Unit,
 ) {
-    val presets = uiState.presets
+    val entries = remember(uiState.presets, uiState.presetFolders) {
+        presetPickerEntries(uiState.presets, uiState.presetFolders) { it.folderId }
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(max = 360.dp),
         verticalArrangement = Arrangement.spacedBy(ExpressiveGroupDefaults.Gap),
     ) {
-        itemsIndexed(presets, key = { _, p -> p.id }) { idx, preset ->
+        presetPickerItems(entries, idOf = { it.id }) { preset, index, count ->
             val selected = preset.id == uiState.selectedPresetId
             val linkedIndep = preset.linkedIndependentPresetId?.let { id ->
                 uiState.independentPresets.firstOrNull { it.id == id }
@@ -501,7 +505,7 @@ private fun SavedPresetsQuickList(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .expressiveItem(idx, presets.size, rowColor)
+                    .expressiveItem(index, count, rowColor)
                     .clickable { onSelectPreset(preset) }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -546,8 +550,9 @@ private fun IndependentPresetsQuickList(
     uiState: AppUiState,
     onSelectIndependent: (String?) -> Unit,
 ) {
-    val indepList = uiState.independentPresets
-    val totalCount = indepList.size + 1
+    val entries = remember(uiState.independentPresets, uiState.presetFolders) {
+        presetPickerEntries(uiState.independentPresets, uiState.presetFolders, leadingRows = 1) { it.folderId }
+    }
     val isNoneActive = uiState.selectedIndependentPresetId == null && uiState.draftIndependentPreset == null
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -594,7 +599,7 @@ private fun IndependentPresetsQuickList(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .expressiveItem(0, totalCount, noneColor)
+                        .expressiveItem(0, presetPickerLeadingGroupSize(entries, 1), noneColor)
                         .clickable { onSelectIndependent(null) }
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -629,7 +634,7 @@ private fun IndependentPresetsQuickList(
                 }
             }
 
-            itemsIndexed(indepList, key = { _, p -> p.id }) { idx, indep ->
+            presetPickerItems(entries, idOf = { it.id }) { indep, index, count ->
                 val selected = indep.id == uiState.selectedIndependentPresetId
                 val rowColor = if (selected) {
                     MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
@@ -639,7 +644,7 @@ private fun IndependentPresetsQuickList(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .expressiveItem(idx + 1, totalCount, rowColor)
+                        .expressiveItem(index, count, rowColor)
                         .clickable { onSelectIndependent(indep.id) }
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,

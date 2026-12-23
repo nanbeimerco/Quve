@@ -25,6 +25,8 @@ Licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENS
 ### Presets & Equalizer APO Compatibility
 - **Equalizer APO (`.txt`) Import & Export**  
   Import `.txt` files or paste raw Equalizer APO configuration lines, including multi-channel `Channel: L` / `Channel: R` sections, `Preamp`, and Quve channel-swap metadata (`# Quve-ChannelSwap`, `# Quve-SwapPosition`). Export full presets back to `.txt`.
+- **Preset Folders & Multi-Select**  
+  File Common, bundled, and L/R presets into shared folders, import straight into a folder, and long-press to move or delete several presets at once.
 - **Preset Edit Tracking**  
   Automatically tracks edits relative to the imported or baseline preset (`Edited` indicator), with 1-tap **Revert to Original** and **Save as New**.
 

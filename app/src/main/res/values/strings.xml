@@ -593,4 +593,47 @@
     <string name="track_eq_stack_empty_bands_hint">No track-only bands yet (base EQ plays unchanged). Add bands above to adjust this song.</string>
     <string name="track_eq_stack_preamp_title">Track Preamp Offset</string>
     <string name="track_eq_graph_delta_hint">Showing this song\'s added curve only (0 dB baseline). Switch to Combined to inspect final response.</string>
+
+    <!-- Preset folders & multi-select -->
+    <string name="folder_unfiled">Unfiled</string>
+    <string name="action_new_folder">New folder</string>
+    <string name="action_create">Create</string>
+    <string name="dialog_rename_folder_title">Rename folder</string>
+    <string name="field_folder_name">Folder name</string>
+    <string name="folder_name_duplicate_error">A folder with this name already exists</string>
+    <string name="cd_folder_actions">Actions for folder %1$s</string>
+    <string name="cd_folder_expanded">Expanded</string>
+    <string name="cd_folder_collapsed">Collapsed</string>
+    <string name="action_add_eq">Add EQ</string>
+    <string name="folder_empty_hint">This folder is empty</string>
+    <string name="action_save_current_eq">Save current EQ here</string>
+    <string name="action_move_to_folder">Move to folder</string>
+    <string name="action_move">Move</string>
+    <string name="action_move_up">Move up</string>
+    <string name="action_move_down">Move down</string>
+    <string name="action_select">Select</string>
+    <string name="action_select_all">Select all</string>
+    <string name="cd_exit_selection">Exit selection</string>
+    <string name="selection_count">%1$d selected</string>
+    <string name="move_sheet_subtitle">Presets to move: %1$d</string>
+    <string name="move_include_linked_lr">Move linked L/R presets too</string>
+    <string name="move_linked_lr_shared">Another set also uses this L/R preset</string>
+    <string name="dialog_delete_folder_title">Delete folder?</string>
+    <string name="dialog_delete_folder_message">“%1$s” contains presets (%2$d). You can keep them as unfiled or delete them too.</string>
+    <string name="dialog_delete_folder_empty_message">“%1$s” is empty.</string>
+    <string name="action_delete_folder_only">Delete folder only</string>
+    <string name="action_delete_folder_contents">Delete presets too</string>
+    <string name="dialog_delete_selected_title">Delete selected presets? (%1$d)</string>
+    <string name="dialog_delete_selected_message">This cannot be undone.</string>
+    <string name="delete_impact_device_rules">Device rules that will stop using them: %1$d</string>
+    <string name="delete_impact_track_rules">Per-track EQ rules that will keep their own copy: %1$d</string>
+    <string name="delete_impact_bundles">Sets that will lose their L/R part: %1$d</string>
+    <string name="delete_needs_one_common">At least one saved preset must remain, so these can’t all be deleted.</string>
+    <string name="banner_moved_to_folder">Moved to “%1$s”</string>
+    <string name="banner_deleted_folder">Deleted folder “%1$s”</string>
+    <string name="banner_deleted_presets_count">Deleted presets: %1$d</string>
+    <string name="action_overwrite_save">Overwrite</string>
+    <string name="dialog_overwrite_title">Overwrite preset?</string>
+    <string name="dialog_overwrite_message">The current settings become the saved version of “%1$s”. You won’t be able to revert to the previous version.</string>
+    <string name="banner_overwrote_preset">Overwrote “%1$s”</string>
 </resources>

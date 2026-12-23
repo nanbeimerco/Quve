@@ -1,5 +1,8 @@
 package com.superglobalpeq.app.ui.components
 
+import com.superglobalpeq.app.model.PresetFolder
+import com.superglobalpeq.app.model.presetPickerEntries
+import com.superglobalpeq.app.model.presetPickerLeadingGroupSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -89,6 +91,7 @@ fun RoutingTab(
     deviceRules: List<DeviceRoutingRule>,
     presets: List<EqPreset>,
     independentPresets: List<IndependentPeqPreset>,
+    folders: List<PresetFolder>,
     onUpdateDeviceRule: (
         deviceKey: String,
         action: DeviceRuleAction,
@@ -469,6 +472,7 @@ fun RoutingTab(
             rule = targetRule,
             presets = presets,
             independentPresets = independentPresets,
+            folders = folders,
             onDismiss = { editingRule = null },
             onApply = { action, presetId, indepAction, indepPresetId, swapAction ->
                 onUpdateDeviceRule(
@@ -842,6 +846,7 @@ private fun DeviceRuleEditorSheet(
     rule: DeviceRoutingRule,
     presets: List<EqPreset>,
     independentPresets: List<IndependentPeqPreset>,
+    folders: List<PresetFolder>,
     onDismiss: () -> Unit,
     onApply: (
         action: DeviceRuleAction,
@@ -977,7 +982,9 @@ private fun DeviceRuleEditorSheet(
                         .heightIn(min = 160.dp)
                 ) {
                     if (activeTabIndex == 0) {
-                        val totalRows = presets.size + 1
+                        val entries = remember(presets, folders) {
+                            presetPickerEntries(presets, folders, leadingRows = 1) { it.folderId }
+                        }
                         LazyColumn(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(ExpressiveGroupDefaults.Gap)
@@ -986,7 +993,7 @@ private fun DeviceRuleEditorSheet(
                                 val selected = draftPresetId == null
                                 DeviceSheetOptionRow(
                                     rowIndex = 0,
-                                    rowCount = totalRows,
+                                    rowCount = presetPickerLeadingGroupSize(entries, 1),
                                     title = stringResource(R.string.rule_common_keep_manual),
                                     subtitle = null,
                                     badges = if (selected) {
@@ -998,10 +1005,7 @@ private fun DeviceRuleEditorSheet(
                                     onClick = { draftPresetId = null }
                                 )
                             }
-                            itemsIndexed(
-                                items = presets,
-                                key = { _, p -> p.id }
-                            ) { idx, preset ->
+                            presetPickerItems(entries, idOf = { it.id }) { preset, index, count ->
                                 val isSelectedCommon = draftPresetId == preset.id
                                 val linkedIndep = preset.linkedIndependentPresetId?.let { id ->
                                     independentPresets.firstOrNull { it.id == id }
@@ -1042,8 +1046,8 @@ private fun DeviceRuleEditorSheet(
                                 }
 
                                 DeviceSheetOptionRow(
-                                    rowIndex = idx + 1,
-                                    rowCount = totalRows,
+                                    rowIndex = index,
+                                    rowCount = count,
                                     title = preset.displayName(),
                                     subtitle = sub,
                                     badges = badges,
@@ -1086,7 +1090,10 @@ private fun DeviceRuleEditorSheet(
                             }
                         }
                     } else {
-                        val totalLrRows = independentPresets.size + 2
+                        val entries = remember(independentPresets, folders) {
+                            presetPickerEntries(independentPresets, folders, leadingRows = 2) { it.folderId }
+                        }
+                        val leadingCount = presetPickerLeadingGroupSize(entries, 2)
                         LazyColumn(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(ExpressiveGroupDefaults.Gap)
@@ -1095,7 +1102,7 @@ private fun DeviceRuleEditorSheet(
                                 val selected = draftIndepAction == DeviceIndependentRuleAction.KEEP_CURRENT
                                 DeviceSheetOptionRow(
                                     rowIndex = 0,
-                                    rowCount = totalLrRows,
+                                    rowCount = leadingCount,
                                     title = stringResource(R.string.rule_lr_keep_current),
                                     subtitle = null,
                                     badges = if (selected) {
@@ -1114,7 +1121,7 @@ private fun DeviceRuleEditorSheet(
                                 val selected = draftIndepAction == DeviceIndependentRuleAction.CLEAR_NONE
                                 DeviceSheetOptionRow(
                                     rowIndex = 1,
-                                    rowCount = totalLrRows,
+                                    rowCount = leadingCount,
                                     title = stringResource(R.string.lr_preset_none_title),
                                     subtitle = stringResource(R.string.lr_preset_none_desc),
                                     badges = if (selected) {
@@ -1129,15 +1136,12 @@ private fun DeviceRuleEditorSheet(
                                     }
                                 )
                             }
-                            itemsIndexed(
-                                items = independentPresets,
-                                key = { _, item -> item.id }
-                            ) { idx, indep ->
+                            presetPickerItems(entries, idOf = { it.id }) { indep, index, count ->
                                 val selected = draftIndepAction == DeviceIndependentRuleAction.APPLY_PRESET &&
                                     draftIndepPresetId == indep.id
                                 DeviceSheetOptionRow(
-                                    rowIndex = idx + 2,
-                                    rowCount = totalLrRows,
+                                    rowIndex = index,
+                                    rowCount = count,
                                     title = indep.name,
                                     subtitle = stringResource(
                                         R.string.lr_summary_format,

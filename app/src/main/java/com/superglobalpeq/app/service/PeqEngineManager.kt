@@ -24,6 +24,16 @@ import com.superglobalpeq.app.dsp.DefaultPresets
 import com.superglobalpeq.app.dsp.EqualizerApoParser
 import com.superglobalpeq.app.dsp.FrequencyResponseCalculator
 import com.superglobalpeq.app.dsp.FrequencyResponseCurves
+import com.superglobalpeq.app.model.PresetFolder
+import com.superglobalpeq.app.model.PresetKind
+import com.superglobalpeq.app.model.PresetLibrary
+import com.superglobalpeq.app.model.PresetRef
+import com.superglobalpeq.app.model.deletePresets
+import com.superglobalpeq.app.model.moveToFolder
+import com.superglobalpeq.app.model.presetGroupKey
+import com.superglobalpeq.app.model.refsInFolder
+import com.superglobalpeq.app.model.reorderFolder
+import com.superglobalpeq.app.model.validateFolderName
 import com.superglobalpeq.app.model.ActiveDspConfig
 import com.superglobalpeq.app.model.AppAudioMode
 import com.superglobalpeq.app.model.AppBypassCandidate
@@ -161,8 +171,21 @@ data class AppUiState(
     val trackEqDismissedTrackId: String? = null,
     val loudnessPoolResult: TrackLoudnessPoolResult = TrackLoudnessPoolResult(),
     val activeLoudnessTrimDb: Double = 0.0,
-    val liveTrackEqPreview: TrackEqPreviewState? = null
+    val liveTrackEqPreview: TrackEqPreviewState? = null,
+    val presetFolders: List<PresetFolder> = emptyList(),
+    /** [presetGroupKey]s of the folder groups shown closed in the Presets tab. */
+    val collapsedPresetGroups: Set<String> = emptySet()
 ) {
+    val presetLibrary: PresetLibrary
+        get() = PresetLibrary(
+            presets = presets,
+            independentPresets = independentPresets,
+            deviceRules = deviceRules,
+            trackEqRules = trackEqRules,
+            selectedPresetId = selectedPresetId,
+            selectedIndependentPresetId = selectedIndependentPresetId
+        )
+
     val activeCommonPreset: EqPreset
         get() = presets.firstOrNull { it.id == selectedPresetId }
             ?: presets.firstOrNull()
@@ -447,7 +470,9 @@ object PeqEngineManager {
                 trackEqSettings = persistedTrackEq.settings,
                 notificationListenerGranted = listenerGranted,
                 trackHistory = persistedTrackEq.history,
-                trackEqRules = persistedTrackEq.rules
+                trackEqRules = persistedTrackEq.rules,
+                presetFolders = persisted.presetFolders,
+                collapsedPresetGroups = persisted.collapsedPresetGroups
             )
         )
 
@@ -1184,8 +1209,9 @@ object PeqEngineManager {
             globalLowLatencyTargetMs = state.globalLowLatencyTargetMs,
             lowLatencyUids = lowLatencyUids,
             lowLatencyUidTargets = lowLatencyUidTargets,
-            presets = state.presets,
-            independentPresets = state.independentPresets,
+            // Folders only organise the app's own screens; the service never needs them.
+            presets = state.presets.map { it.copy(folderId = null) },
+            independentPresets = state.independentPresets.map { it.copy(folderId = null) },
             deviceRules = state.deviceRules,
             selectedPresetId = state.selectedPresetId,
             selectedIndependentPresetId = state.selectedIndependentPresetId,
@@ -2047,13 +2073,48 @@ object PeqEngineManager {
         }
     }
 
+    /** Keeps the edited Common EQ as the preset's saved state. The sound does not change. */
+    fun overwritePresetBaseline(presetId: String) {
+        val state = _uiState.value
+        val target = state.presets.firstOrNull { it.id == presetId } ?: return
+        val updatedList = state.presets.map {
+            if (it.id == presetId) it.withCommonBaselineOverwritten() else it
+        }
+        repo.savePresets(updatedList)
+        _uiState.update {
+            it.copy(
+                presets = updatedList,
+                statusBanner = localizedStr(R.string.banner_overwrote_preset, displayPresetName(target))
+            )
+        }
+    }
+
+    /** L/R counterpart of [overwritePresetBaseline]. */
+    fun overwriteIndependentPresetBaseline(independentId: String) {
+        val state = _uiState.value
+        val target = state.independentPresets.firstOrNull { it.id == independentId } ?: return
+        val updatedList = state.independentPresets.map {
+            if (it.id == independentId) it.withCapturedBaseline() else it
+        }
+        repo.saveIndependentPresets(updatedList)
+        _uiState.update {
+            it.copy(
+                independentPresets = updatedList,
+                statusBanner = localizedStr(R.string.banner_overwrote_preset, target.name)
+            )
+        }
+    }
+
     fun saveAsNewPreset(
         newName: String,
         sourcePresetId: String = _uiState.value.selectedPresetId,
         revertSourceToBaseline: Boolean = false,
-        includeActiveIndependent: Boolean = false
+        includeActiveIndependent: Boolean = false,
+        folderId: String? = _uiState.value.presets.firstOrNull { it.id == sourcePresetId }?.folderId
     ) {
+        expandPresetGroups(folderId)
         val state = _uiState.value
+        val targetFolderId = state.existingFolderId(folderId)
         val source = state.presets.firstOrNull { it.id == sourcePresetId } ?: state.activeCommonPreset
         val trimmed = newName.trim().ifEmpty { localizedStr(R.string.preset_custom_fallback) }
 
@@ -2078,7 +2139,8 @@ object PeqEngineManager {
                     val created = activeIndep.copy(
                         id = UUID.randomUUID().toString(),
                         name = trimmed,
-                        updatedAtEpochMs = System.currentTimeMillis()
+                        updatedAtEpochMs = System.currentTimeMillis(),
+                        folderId = targetFolderId
                     ).withCapturedBaseline()
                     updatedIndepList = updatedIndepList + created
                     repo.saveIndependentPresets(updatedIndepList)
@@ -2105,7 +2167,8 @@ object PeqEngineManager {
             rightPreampDb = bundleRightPreamp,
             rightBands = bundleRightBands,
             updatedAtEpochMs = System.currentTimeMillis(),
-            linkedIndependentPresetId = linkedIndepId
+            linkedIndependentPresetId = linkedIndepId,
+            folderId = targetFolderId
         ).withCapturedBaseline()
 
         val baseList = if (revertSourceToBaseline && source.baseline != null) {
@@ -2173,75 +2236,151 @@ object PeqEngineManager {
     }
 
     fun deletePreset(presetId: String) {
+        deletePresets(setOf(PresetRef(PresetKind.COMMON, presetId)))
+    }
+
+    /** Deletes presets of either kind in one step; false when no Common preset would remain. */
+    fun deletePresets(refs: Set<PresetRef>): Boolean = applyPresetDeletion(refs, removeFolderId = null)
+
+    private fun applyPresetDeletion(refs: Set<PresetRef>, removeFolderId: String?): Boolean {
         val state = _uiState.value
-        if (state.presets.size <= 1) {
+        val existing = refs.filterTo(LinkedHashSet()) { ref ->
+            when (ref.kind) {
+                PresetKind.COMMON -> state.presets.any { it.id == ref.id }
+                PresetKind.INDEPENDENT -> state.independentPresets.any { it.id == ref.id }
+            }
+        }
+        if (existing.isEmpty()) return false
+        val next = state.presetLibrary.deletePresets(existing, System.currentTimeMillis())
+        if (next == null) {
             _uiState.update { it.copy(statusBanner = localizedStr(R.string.banner_cannot_delete_last)) }
-            return
+            return false
         }
-        val deletedPreset = state.presets.firstOrNull { it.id == presetId }
-        val remaining = state.presets.filterNot { it.id == presetId }
-        val nextSelectedId = if (state.selectedPresetId == presetId) remaining.first().id else state.selectedPresetId
-        val nextRules = state.deviceRules.map { rule ->
-            if (rule.presetId == presetId) {
-                if (rule.independentAction == DeviceIndependentRuleAction.KEEP_CURRENT &&
-                    rule.channelSwapAction == DeviceSwapRuleAction.FOLLOW_MANUAL
-                ) {
-                    rule.copy(action = DeviceRuleAction.FOLLOW_MANUAL, presetId = null)
-                } else {
-                    rule.copy(presetId = null)
-                }
-            } else {
-                rule
-            }
-        }
-        var trackRulesChanged = false
-        val nextTrackRules = if (deletedPreset != null) {
-            state.trackEqRules.map { tr ->
-                if (tr.source.type == TrackEqSourceType.PRESET_REF && tr.source.presetId == presetId) {
-                    trackRulesChanged = true
-                    tr.copy(
-                        source = TrackEqSource(
-                            type = TrackEqSourceType.INLINE_COMMON,
-                            presetId = null,
-                            commonPreampDb = deletedPreset.commonPreampDb,
-                            commonBands = deletedPreset.commonBands.map { it.copy() },
-                            basePresetName = deletedPreset.name
-                        ),
-                        updatedAtEpochMs = System.currentTimeMillis()
-                    )
-                } else {
-                    tr
-                }
-            }
-        } else {
-            state.trackEqRules
-        }
-        repo.savePresets(remaining)
-        repo.saveSelectedPresetId(nextSelectedId)
-        repo.saveDeviceRules(nextRules)
-        if (trackRulesChanged) {
-            trackEqRepo.saveRules(nextTrackRules)
+        val nextFolders = state.presetFolders.filterNot { it.id == removeFolderId }
+        repo.savePresetLibrary(next, nextFolders)
+        if (next.trackEqRules != state.trackEqRules) {
+            trackEqRepo.saveRules(next.trackEqRules)
         }
 
-        val nextCommon = remaining.first { it.id == nextSelectedId }
+        val nextCommon = next.presets.first { it.id == next.selectedPresetId }
+        val nextIndep = next.selectedIndependentPresetId
+            ?.let { id -> next.independentPresets.firstOrNull { it.id == id } }
+            ?: state.draftIndependentPreset
         val effectivePreset = composeEffectivePreset(
             commonPreset = nextCommon,
-            independentPreset = state.activeIndependentPreset,
+            independentPreset = nextIndep,
             channelSwap = state.channelSwap,
             swapPosition = state.swapPosition
         )
+        val banner = when {
+            existing.size > 1 -> localizedStr(R.string.banner_deleted_presets_count, existing.size)
+            existing.first().kind == PresetKind.COMMON -> localizedStr(R.string.banner_deleted_preset)
+            else -> localizedStr(R.string.banner_deleted_lr_preset)
+        }
         updateStateWithTrackEq {
             it.copy(
-                presets = remaining,
-                selectedPresetId = nextSelectedId,
-                deviceRules = nextRules,
-                trackEqRules = nextTrackRules,
+                presets = next.presets,
+                independentPresets = next.independentPresets,
+                selectedPresetId = next.selectedPresetId,
+                selectedIndependentPresetId = next.selectedIndependentPresetId,
+                deviceRules = next.deviceRules,
+                trackEqRules = next.trackEqRules,
+                presetFolders = nextFolders,
                 frequencyCurves = FrequencyResponseCalculator.calculate(effectivePreset),
-                statusBanner = localizedStr(R.string.banner_deleted_preset)
+                statusBanner = banner
             )
         }
         updateForegroundRunningNotification()
         pushLiveDspConfigOnly()
+        return true
+    }
+
+    /** The given folder ID, or null (unfiled) when that folder no longer exists. */
+    private fun AppUiState.existingFolderId(folderId: String?): String? =
+        folderId?.takeIf { id -> presetFolders.any { it.id == id } }
+
+    /** Opens the groups of [folderId] so a preset just added there can be seen. */
+    private fun expandPresetGroups(folderId: String?) {
+        val target = _uiState.value.existingFolderId(folderId)
+        val keys = PresetKind.entries.map { presetGroupKey(it, target) }.toSet()
+        saveCollapsedPresetGroups(_uiState.value.collapsedPresetGroups - keys)
+    }
+
+    private fun saveCollapsedPresetGroups(keys: Set<String>) {
+        if (keys == _uiState.value.collapsedPresetGroups) return
+        repo.saveCollapsedPresetGroups(keys)
+        _uiState.update { it.copy(collapsedPresetGroups = keys) }
+    }
+
+    fun togglePresetGroup(kind: PresetKind, folderId: String?) {
+        val key = presetGroupKey(kind, folderId)
+        val current = _uiState.value.collapsedPresetGroups
+        saveCollapsedPresetGroups(if (key in current) current - key else current + key)
+    }
+
+    private fun savePresetFolders(folders: List<PresetFolder>) {
+        repo.savePresetFolders(folders)
+        _uiState.update { it.copy(presetFolders = folders) }
+    }
+
+    /** Creates a folder; null when the name is empty or taken. */
+    fun createPresetFolder(name: String): PresetFolder? {
+        val folders = _uiState.value.presetFolders
+        if (validateFolderName(name, folders) != null) return null
+        return PresetFolder(name = name.trim()).also { savePresetFolders(folders + it) }
+    }
+
+    fun renamePresetFolder(folderId: String, newName: String) {
+        val folders = _uiState.value.presetFolders
+        if (validateFolderName(newName, folders, renamingId = folderId) != null) return
+        savePresetFolders(folders.map { if (it.id == folderId) it.copy(name = newName.trim()) else it })
+    }
+
+    fun reorderPresetFolder(folderId: String, delta: Int) {
+        savePresetFolders(reorderFolder(_uiState.value.presetFolders, folderId, delta))
+    }
+
+    /** Files presets under [folderId] (null = unfiled). The sound does not change, so nothing is sent. */
+    fun movePresetsToFolder(refs: Set<PresetRef>, folderId: String?, includeLinkedIndependent: Boolean) {
+        expandPresetGroups(folderId)
+        val state = _uiState.value
+        val target = state.existingFolderId(folderId)
+        val next = state.presetLibrary.moveToFolder(refs, target, includeLinkedIndependent)
+        repo.savePresetLibrary(next, state.presetFolders)
+        val folderName = state.presetFolders.firstOrNull { it.id == target }?.name
+            ?: localizedStr(R.string.folder_unfiled)
+        _uiState.update {
+            it.copy(
+                presets = next.presets,
+                independentPresets = next.independentPresets,
+                statusBanner = localizedStr(R.string.banner_moved_to_folder, folderName)
+            )
+        }
+    }
+
+    /** Removes a folder; its presets become unfiled unless [deleteContents]. */
+    fun deletePresetFolder(folderId: String, deleteContents: Boolean) {
+        val state = _uiState.value
+        val folder = state.presetFolders.firstOrNull { it.id == folderId } ?: return
+        val members = state.presetLibrary.refsInFolder(folderId)
+        if (deleteContents && members.isNotEmpty()) {
+            if (!applyPresetDeletion(members, removeFolderId = folderId)) return
+        } else {
+            val next = state.presetLibrary.moveToFolder(members, folderId = null, includeLinkedIndependent = false)
+            val folders = state.presetFolders.filterNot { it.id == folderId }
+            repo.savePresetLibrary(next, folders)
+            _uiState.update {
+                it.copy(
+                    presets = next.presets,
+                    independentPresets = next.independentPresets,
+                    presetFolders = folders,
+                    statusBanner = localizedStr(R.string.banner_deleted_folder, folder.name)
+                )
+            }
+        }
+        saveCollapsedPresetGroups(
+            _uiState.value.collapsedPresetGroups - PresetKind.entries.map { presetGroupKey(it, folderId) }.toSet()
+        )
     }
 
     fun revertIndependentPresetToBaseline(independentId: String? = _uiState.value.selectedIndependentPresetId) {
@@ -2314,7 +2453,8 @@ object PeqEngineManager {
             rightPreampDb = source?.rightPreampDb ?: 0.0,
             rightBands = source?.rightBands?.map { it.copy() } ?: emptyList(),
             channelSwap = channelSwap,
-            updatedAtEpochMs = System.currentTimeMillis()
+            updatedAtEpochMs = System.currentTimeMillis(),
+            folderId = state.existingFolderId(source?.folderId)
         ).withCapturedBaseline()
 
         val baseList = if (revertSourceToBaseline && source != null && sourceIndependentId != null && source.baseline != null) {
@@ -2426,77 +2566,17 @@ object PeqEngineManager {
     }
 
     fun deleteIndependentPreset(independentId: String) {
-        val state = _uiState.value
-        val remainingIndep = state.independentPresets.filterNot { it.id == independentId }
-        if (remainingIndep.size == state.independentPresets.size) return
-
-        val nextPresets = state.presets.map { preset ->
-            if (preset.linkedIndependentPresetId == independentId) {
-                val clearedBaseline = preset.baseline?.copy(
-                    leftPreampDb = 0.0,
-                    leftBands = emptyList(),
-                    rightPreampDb = 0.0,
-                    rightBands = emptyList()
-                )
-                preset.copy(
-                    leftPreampDb = 0.0,
-                    leftBands = emptyList(),
-                    rightPreampDb = 0.0,
-                    rightBands = emptyList(),
-                    baseline = clearedBaseline,
-                    linkedIndependentPresetId = null,
-                    updatedAtEpochMs = System.currentTimeMillis()
-                )
-            } else {
-                preset
-            }
-        }
-        val nextSelectedIndepId = if (state.selectedIndependentPresetId == independentId) {
-            null
-        } else {
-            state.selectedIndependentPresetId
-        }
-        val nextRules = state.deviceRules.map { rule ->
-            if (rule.independentPresetId == independentId) {
-                rule.copy(
-                    independentAction = DeviceIndependentRuleAction.KEEP_CURRENT,
-                    independentPresetId = null
-                )
-            } else {
-                rule
-            }
-        }
-
-        repo.saveIndependentPresets(remainingIndep)
-        repo.savePresets(nextPresets)
-        repo.saveSelectedIndependentPresetId(nextSelectedIndepId)
-        repo.saveDeviceRules(nextRules)
-
-        val nextIndep = nextSelectedIndepId?.let { id -> remainingIndep.firstOrNull { it.id == id } }
-            ?: state.draftIndependentPreset
-        val nextCommon = nextPresets.firstOrNull { it.id == state.selectedPresetId } ?: state.activeCommonPreset
-        val effectivePreset = composeEffectivePreset(
-            commonPreset = nextCommon,
-            independentPreset = nextIndep,
-            channelSwap = state.channelSwap,
-            swapPosition = state.swapPosition
-        )
-        updateStateWithTrackEq {
-            it.copy(
-                presets = nextPresets,
-                independentPresets = remainingIndep,
-                selectedIndependentPresetId = nextSelectedIndepId,
-                deviceRules = nextRules,
-                frequencyCurves = FrequencyResponseCalculator.calculate(effectivePreset),
-                statusBanner = localizedStr(R.string.banner_deleted_lr_preset)
-            )
-        }
-        updateForegroundRunningNotification()
-        pushLiveDspConfigOnly()
+        deletePresets(setOf(PresetRef(PresetKind.INDEPENDENT, independentId)))
     }
 
-    fun importApoAsNewPreset(apoText: String, presetName: String): ApoImportResult {
+    fun importApoAsNewPreset(
+        apoText: String,
+        presetName: String,
+        folderId: String? = null
+    ): ApoImportResult {
+        expandPresetGroups(folderId)
         val state = _uiState.value
+        val targetFolderId = state.existingFolderId(folderId)
         val parsed = EqualizerApoParser.parse(apoText, presetName).preset
         val hasCommon = parsed.commonBands.isNotEmpty() || abs(parsed.commonPreampDb) > 1e-4
         val hasLr = parsed.leftBands.isNotEmpty() || parsed.rightBands.isNotEmpty() ||
@@ -2516,7 +2596,8 @@ object PeqEngineManager {
                 leftPreampDb = parsed.leftPreampDb,
                 leftBands = parsed.leftBands,
                 rightPreampDb = parsed.rightPreampDb,
-                rightBands = parsed.rightBands
+                rightBands = parsed.rightBands,
+                folderId = targetFolderId
             ).withCapturedBaseline()
             val updatedIndep = state.independentPresets + indep
             repo.saveIndependentPresets(updatedIndep)
@@ -2555,7 +2636,8 @@ object PeqEngineManager {
                 leftPreampDb = parsed.leftPreampDb,
                 leftBands = parsed.leftBands,
                 rightPreampDb = parsed.rightPreampDb,
-                rightBands = parsed.rightBands
+                rightBands = parsed.rightBands,
+                folderId = targetFolderId
             ).withCapturedBaseline()
             nextIndepList = nextIndepList + extracted
             repo.saveIndependentPresets(nextIndepList)
@@ -2564,7 +2646,8 @@ object PeqEngineManager {
 
         val bundlePreset = parsed.copy(
             name = trimmedName,
-            linkedIndependentPresetId = linkedIndep?.id
+            linkedIndependentPresetId = linkedIndep?.id,
+            folderId = targetFolderId
         ).withCapturedBaseline()
         val updatedPresets = state.presets + bundlePreset
         repo.savePresets(updatedPresets)

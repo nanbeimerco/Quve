@@ -273,6 +273,97 @@ object LucideIcons {
         }
     }
 
+    val Folder: ImageVector by lazy {
+        lucideIcon("Folder") { s, w ->
+            strokePath(s, w) {
+                moveTo(20f, 20f)
+                arcTo(2f, 2f, 0f, false, false, 22f, 18f)
+                verticalLineTo(8f)
+                arcTo(2f, 2f, 0f, false, false, 20f, 6f)
+                horizontalLineTo(12.1f)
+                arcTo(2f, 2f, 0f, false, true, 10.41f, 5.1f)
+                lineTo(9.6f, 3.9f)
+                arcTo(2f, 2f, 0f, false, false, 7.93f, 3f)
+                horizontalLineTo(4f)
+                arcTo(2f, 2f, 0f, false, false, 2f, 5f)
+                verticalLineTo(18f)
+                arcTo(2f, 2f, 0f, false, false, 4f, 20f)
+                close()
+            }
+        }
+    }
+
+    val FolderPlus: ImageVector by lazy {
+        lucideIcon("FolderPlus") { s, w ->
+            strokePath(s, w) {
+                moveTo(20f, 20f)
+                arcTo(2f, 2f, 0f, false, false, 22f, 18f)
+                verticalLineTo(8f)
+                arcTo(2f, 2f, 0f, false, false, 20f, 6f)
+                horizontalLineTo(12.1f)
+                arcTo(2f, 2f, 0f, false, true, 10.41f, 5.1f)
+                lineTo(9.6f, 3.9f)
+                arcTo(2f, 2f, 0f, false, false, 7.93f, 3f)
+                horizontalLineTo(4f)
+                arcTo(2f, 2f, 0f, false, false, 2f, 5f)
+                verticalLineTo(18f)
+                arcTo(2f, 2f, 0f, false, false, 4f, 20f)
+                close()
+                moveTo(12f, 10f); verticalLineTo(16f)
+                moveTo(9f, 13f); horizontalLineTo(15f)
+            }
+        }
+    }
+
+    val FolderMove: ImageVector by lazy {
+        lucideIcon("FolderMove") { s, w ->
+            strokePath(s, w) {
+                moveTo(20f, 20f)
+                arcTo(2f, 2f, 0f, false, false, 22f, 18f)
+                verticalLineTo(8f)
+                arcTo(2f, 2f, 0f, false, false, 20f, 6f)
+                horizontalLineTo(12.1f)
+                arcTo(2f, 2f, 0f, false, true, 10.41f, 5.1f)
+                lineTo(9.6f, 3.9f)
+                arcTo(2f, 2f, 0f, false, false, 7.93f, 3f)
+                horizontalLineTo(4f)
+                arcTo(2f, 2f, 0f, false, false, 2f, 5f)
+                verticalLineTo(18f)
+                arcTo(2f, 2f, 0f, false, false, 4f, 20f)
+                close()
+                moveTo(8f, 13f); horizontalLineTo(16f)
+                moveTo(13f, 10f); lineTo(16f, 13f); lineTo(13f, 16f)
+            }
+        }
+    }
+
+    val Inbox: ImageVector by lazy {
+        lucideIcon("Inbox") { s, w ->
+            strokePath(s, w) {
+                moveTo(22f, 12f); horizontalLineTo(16f); lineTo(14f, 15f)
+                horizontalLineTo(10f); lineTo(8f, 12f); horizontalLineTo(2f)
+                moveTo(5.45f, 5.11f); lineTo(2f, 12f); verticalLineTo(18f)
+                arcTo(2f, 2f, 0f, false, false, 4f, 20f)
+                horizontalLineTo(20f)
+                arcTo(2f, 2f, 0f, false, false, 22f, 18f)
+                verticalLineTo(12f); lineTo(18.55f, 5.11f)
+                arcTo(2f, 2f, 0f, false, false, 16.76f, 4f)
+                horizontalLineTo(7.24f)
+                arcTo(2f, 2f, 0f, false, false, 5.45f, 5.11f)
+                close()
+            }
+        }
+    }
+
+    val CheckCheck: ImageVector by lazy {
+        lucideIcon("CheckCheck") { s, w ->
+            strokePath(s, w) {
+                moveTo(18f, 6f); lineTo(7f, 17f); lineTo(2f, 12f)
+                moveTo(22f, 10f); lineTo(14.5f, 17.5f); lineTo(13f, 16f)
+            }
+        }
+    }
+
     val FileOutput: ImageVector by lazy {
         lucideIcon("FileOutput") { s, w ->
             strokePath(s, w) {
